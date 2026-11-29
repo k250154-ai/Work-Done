@@ -1,0 +1,6 @@
+{
+  "name": "ClassSync",
+  "description": "Offline-first Google Classroom companion for viewing courses, assignments, announcements, and submitting coursework with auto-sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
