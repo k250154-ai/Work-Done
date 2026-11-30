@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.ClassroomAuthOutcome
 import com.example.auth.GoogleClassroomAuthManager
@@ -563,6 +564,7 @@ fun AccountSettingsDialog(
                     }
                 }
 
+                if (BuildConfig.DEBUG) {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Browser / OAuth Access Token Connect
@@ -722,6 +724,7 @@ fun AccountSettingsDialog(
                             modifier = Modifier.testTag("offline_mode_switch")
                         )
                     }
+                }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))

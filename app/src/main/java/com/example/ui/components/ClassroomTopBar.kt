@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -72,7 +71,6 @@ fun ClassroomTopBar(
     pendingQueueCount: Int,
     canNavigateBack: Boolean,
     onNavigateBack: () -> Unit,
-    onToggleOfflineMode: () -> Unit,
     onOpenSyncDialog: () -> Unit,
     onOpenSettingsDialog: () -> Unit,
     onManualSync: () -> Unit
@@ -133,12 +131,10 @@ fun ClassroomTopBar(
                             overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        val resolvedSubtitle = subtitle ?: if (!canNavigateBack && accountState.isConnected) {
-                            accountState.email
-                        } else null
-                        if (!resolvedSubtitle.isNullOrBlank()) {
+                        // Account identity lives in the avatar button; no email header.
+                        if (!subtitle.isNullOrBlank()) {
                             Text(
-                                text = resolvedSubtitle,
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -163,13 +159,13 @@ fun ClassroomTopBar(
                 }
             },
             actions = {
-                Surface(
+                // Status only when something is wrong.
+                if (!isOnline) Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = chipBg,
                     border = BorderStroke(1.dp, chipAccent.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { onToggleOfflineMode() }
                         .testTag("network_status_chip")
                 ) {
                     Row(
@@ -191,8 +187,6 @@ fun ClassroomTopBar(
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.width(4.dp))
 
                 BadgedBox(
                     badge = {

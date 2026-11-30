@@ -19,5 +19,6 @@ data class CourseEntity(
     val alternateLink: String = "",
     val isPinned: Boolean = false,
     val isDownloadedOffline: Boolean = false,
-    val lastSyncedAt: Long = System.currentTimeMillis()
+    val lastSyncedAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = 0L // Classroom course creationTime, used for semester grouping
 )

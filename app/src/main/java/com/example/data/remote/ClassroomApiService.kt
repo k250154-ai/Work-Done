@@ -7,7 +7,6 @@ import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Header
-import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.Url
@@ -25,7 +24,8 @@ interface ClassroomApiService {
     suspend fun listCourses(
         @Header("Authorization") authHeader: String,
         @Query("courseStates") courseStates: String = "ACTIVE",
-        @Query("pageSize") pageSize: Int = 30
+        @Query("pageSize") pageSize: Int = 30,
+        @Query("pageToken") pageToken: String? = null
     ): Response<CoursesResponse>
 
     @GET("v1/courses/{courseId}/teachers")
@@ -45,21 +45,24 @@ interface ClassroomApiService {
     suspend fun listAnnouncements(
         @Path("courseId") courseId: String,
         @Header("Authorization") authHeader: String,
-        @Query("pageSize") pageSize: Int = 25
+        @Query("pageSize") pageSize: Int = 25,
+        @Query("pageToken") pageToken: String? = null
     ): Response<AnnouncementsResponse>
 
     @GET("v1/courses/{courseId}/courseWork")
     suspend fun listCourseWork(
         @Path("courseId") courseId: String,
         @Header("Authorization") authHeader: String,
-        @Query("pageSize") pageSize: Int = 50
+        @Query("pageSize") pageSize: Int = 50,
+        @Query("pageToken") pageToken: String? = null
     ): Response<CourseWorkResponse>
 
     @GET("v1/courses/{courseId}/courseWorkMaterials")
     suspend fun listCourseWorkMaterials(
         @Path("courseId") courseId: String,
         @Header("Authorization") authHeader: String,
-        @Query("pageSize") pageSize: Int = 50
+        @Query("pageSize") pageSize: Int = 50,
+        @Query("pageToken") pageToken: String? = null
     ): Response<CourseWorkMaterialsResponse>
 
     @GET("v1/courses/{courseId}/courseWork/{courseWorkId}/studentSubmissions")
@@ -67,24 +70,9 @@ interface ClassroomApiService {
         @Path("courseId") courseId: String,
         @Path("courseWorkId") courseWorkId: String = "-",
         @Header("Authorization") authHeader: String,
-        @Query("pageSize") pageSize: Int = 100
+        @Query("pageSize") pageSize: Int = 100,
+        @Query("pageToken") pageToken: String? = null
     ): Response<StudentSubmissionsResponse>
-
-    @POST("v1/courses/{courseId}/courseWork/{courseWorkId}/studentSubmissions/{id}:turnIn")
-    suspend fun turnInSubmission(
-        @Path("courseId") courseId: String,
-        @Path("courseWorkId") courseWorkId: String,
-        @Path("id") submissionId: String,
-        @Header("Authorization") authHeader: String
-    ): Response<Unit>
-
-    @POST("v1/courses/{courseId}/courseWork/{courseWorkId}/studentSubmissions/{id}:reclaim")
-    suspend fun reclaimSubmission(
-        @Path("courseId") courseId: String,
-        @Path("courseWorkId") courseWorkId: String,
-        @Path("id") submissionId: String,
-        @Header("Authorization") authHeader: String
-    ): Response<Unit>
 
     companion object {
         private const val BASE_URL = "https://classroom.googleapis.com/"

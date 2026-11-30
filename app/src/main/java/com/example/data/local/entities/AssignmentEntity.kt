@@ -20,5 +20,6 @@ data class AssignmentEntity(
     val creationTime: Long = System.currentTimeMillis(),
     val updateTime: Long = System.currentTimeMillis(),
     val submissionStatus: String = "ASSIGNED", // ASSIGNED, TURNED_IN, RETURNED, GRADED, MISSING
-    val isSavedOffline: Boolean = true
+    val isSavedOffline: Boolean = true,
+    val alternateLink: String = "" // opens the assignment in Google Classroom
 )

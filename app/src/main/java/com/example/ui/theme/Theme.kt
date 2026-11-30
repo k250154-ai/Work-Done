@@ -3,17 +3,15 @@ package com.example.ui.theme
 import android.app.Activity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.core.view.WindowCompat
 
-private val DarkColorScheme = darkColorScheme(
+private val ColorScheme = lightColorScheme(
     primary = MintSagePrimary,
     onPrimary = MintSageOnPrimary,
     primaryContainer = MintSageContainer,
@@ -44,19 +42,6 @@ private val DarkColorScheme = darkColorScheme(
     outlineVariant = ObsidianBorderSubtle
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = ClassroomPrimaryLight,
-    onPrimary = Color.White,
-    secondary = Color(0xFF1A73E8),
-    onSecondary = Color.White,
-    tertiary = Color(0xFFE37400),
-    onTertiary = Color.White,
-    background = ClassroomBackgroundLight,
-    onBackground = Color(0xFF191C19),
-    surface = ClassroomSurfaceLight,
-    onSurface = Color(0xFF191C19)
-)
-
 val AppShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -65,11 +50,8 @@ val AppShapes = Shapes(
 )
 
 @Composable
-fun MyApplicationTheme(
-    darkTheme: Boolean = true, // Dark mode flagship experience
-    content: @Composable () -> Unit
-) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+fun MyApplicationTheme(content: @Composable () -> Unit) {
+    val colorScheme = ColorScheme
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -77,8 +59,8 @@ fun MyApplicationTheme(
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !darkTheme
-                    isAppearanceLightNavigationBars = !darkTheme
+                    isAppearanceLightStatusBars = true
+                    isAppearanceLightNavigationBars = true
                 }
             }
         }

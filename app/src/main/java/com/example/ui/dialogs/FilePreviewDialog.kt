@@ -20,13 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -52,10 +55,25 @@ import com.example.data.local.entities.CourseMaterialEntity
 import com.example.ui.theme.CoralContainer
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.MintSageContainer
-import com.example.ui.theme.MintSageOnPrimary
+import com.example.ui.theme.MintSageOnContainer
 import com.example.ui.theme.MintSagePrimary
 import com.example.ui.theme.SkyContainer
 import com.example.ui.theme.SkySecondary
+
+fun materialTypeIcon(fileType: String): ImageVector = when (fileType) {
+    "PDF" -> Icons.Default.PictureAsPdf
+    "IMAGE" -> Icons.Default.Image
+    "SLIDE" -> Icons.Default.Slideshow
+    "SHEET" -> Icons.Default.TableChart
+    "LINK" -> Icons.Default.Link
+    "VIDEO" -> Icons.Default.PlayCircle
+    "CODE" -> Icons.Default.Code
+    else -> Icons.Default.Description
+}
+
+/** "PDF" or "PDF • 2 MB"; hides the placeholder default size. */
+fun materialMeta(m: CourseMaterialEntity): String =
+    if (m.fileSize.isBlank() || m.fileSize == "1.2 MB") m.fileType else "${m.fileType} • ${m.fileSize}"
 
 @Composable
 fun FilePreviewDialog(
@@ -91,21 +109,15 @@ fun FilePreviewDialog(
                     ) {
                         val iconBg = when (material.fileType) {
                             "PDF", "VIDEO" -> CoralContainer
-                            "CODE", "LINK" -> SkyContainer
+                            "CODE", "LINK", "IMAGE" -> SkyContainer
                             else -> MintSageContainer
                         }
                         val iconTint = when (material.fileType) {
                             "PDF", "VIDEO" -> CoralError
-                            "CODE", "LINK" -> SkySecondary
+                            "CODE", "LINK", "IMAGE" -> SkySecondary
                             else -> MintSagePrimary
                         }
-                        val iconVec = when (material.fileType) {
-                            "PDF" -> Icons.Default.PictureAsPdf
-                            "CODE" -> Icons.Default.Code
-                            "VIDEO" -> Icons.Default.PlayCircle
-                            "LINK" -> Icons.Default.Link
-                            else -> Icons.Default.Description
-                        }
+                        val iconVec = materialTypeIcon(material.fileType)
 
                         Box(
                             modifier = Modifier
@@ -132,26 +144,11 @@ fun FilePreviewDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "${material.fileType} • ${material.fileSize}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Cached offline",
-                                    tint = MintSagePrimary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = "Cached",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MintSagePrimary
-                                )
-                            }
+                            Text(
+                                text = materialMeta(material),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -183,7 +180,7 @@ fun FilePreviewDialog(
                             text = if (material.cachedContent.isNotBlank())
                                 material.cachedContent
                             else
-                                "Saved for offline access.\n\nFile: ${material.title}\nType: ${material.fileType}\nSize: ${material.fileSize}",
+                                "${material.title}\n\n${materialMeta(material)}",
                             style = if (material.fileType == "CODE")
                                 MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = FontFamily.Monospace,
@@ -228,8 +225,8 @@ fun FilePreviewDialog(
                     Button(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MintSagePrimary,
-                            contentColor = MintSageOnPrimary
+                            containerColor = MintSageContainer,
+                            contentColor = MintSageOnContainer
                         ),
                         shape = RoundedCornerShape(12.dp)
                     ) {

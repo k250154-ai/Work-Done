@@ -60,6 +60,7 @@ import com.example.ui.components.SegmentedPillTabs
 import com.example.ui.components.pressScaleClickable
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberTertiary
+import com.example.ui.theme.CoralError
 import com.example.ui.theme.MintSageContainer
 import com.example.ui.theme.MintSagePrimary
 import com.example.ui.theme.StatusAssigned
@@ -92,22 +93,26 @@ fun TodoProgressScreen(
 
     val now = System.currentTimeMillis()
 
-    val assignedList = assignments.filter {
-        val sub = submissionMap[it.id]
-        it.submissionStatus == "ASSIGNED" && (sub == null || sub.state != "TURNED_IN")
-    }
+    val dueAscNullsLast = compareBy<AssignmentEntity> { it.dueDate == null }.thenBy { it.dueDate }
 
     val missingList = assignments.filter {
         val sub = submissionMap[it.id]
         it.dueDate != null && it.dueDate < now &&
             (sub == null || (sub.state != "TURNED_IN" && sub.state != "RETURNED"))
-    }
+    }.sortedWith(dueAscNullsLast)
+
+    val missingIds = missingList.map { it.id }.toSet()
+
+    val assignedList = assignments.filter {
+        val sub = submissionMap[it.id]
+        it.id !in missingIds && it.submissionStatus == "ASSIGNED" && (sub == null || sub.state != "TURNED_IN")
+    }.sortedWith(dueAscNullsLast)
 
     val doneList = assignments.filter {
         val sub = submissionMap[it.id]
         it.submissionStatus == "TURNED_IN" || it.submissionStatus == "GRADED" ||
             (sub != null && (sub.state == "TURNED_IN" || sub.state == "RETURNED"))
-    }
+    }.sortedByDescending { it.dueDate ?: Long.MIN_VALUE }
 
     val totalAssignments = assignments.size
     val completedCount = doneList.size
@@ -124,7 +129,14 @@ fun TodoProgressScreen(
         "Done (${doneList.size})"
     )
 
-    val dateFormatter = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+    val dayFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    val shortFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+    val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val dayMs = 24L * 60 * 60 * 1000
+    val startOfToday = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
 
     Column(
         modifier = modifier
@@ -346,13 +358,21 @@ fun TodoProgressScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (assignment.dueDate != null) {
-                                            Text(
-                                                text = "Due ${dateFormatter.format(Date(assignment.dueDate))}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                        val due = assignment.dueDate
+                                        val dayOffset = if (due == null) 99 else Math.floorDiv(due - startOfToday, dayMs).toInt()
+                                        val (dueText, dueColor, dueBold) = when {
+                                            due == null -> Triple("No due date", MaterialTheme.colorScheme.onSurfaceVariant, false)
+                                            tabIdx == 1 -> Triple("Overdue · ${shortFmt.format(Date(due))}", CoralError, false)
+                                            tabIdx == 0 && dayOffset == 0 -> Triple("Due today, ${timeFmt.format(Date(due))}", AmberTertiary, true)
+                                            tabIdx == 0 && dayOffset == 1 -> Triple("Due tomorrow, ${timeFmt.format(Date(due))}", AmberTertiary, true)
+                                            else -> Triple("Due ${dayFmt.format(Date(due))}", MaterialTheme.colorScheme.onSurfaceVariant, false)
                                         }
+                                        Text(
+                                            text = dueText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = dueColor,
+                                            fontWeight = if (dueBold) FontWeight.Bold else null
+                                        )
                                     }
                                 }
 

@@ -1,8 +1,7 @@
 package com.example.ui.screens.assignment_detail
 
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,20 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -42,11 +32,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,17 +49,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.pressScaleClickable
-import com.example.ui.theme.AmberContainer
+import com.example.ui.dialogs.materialMeta
+import com.example.ui.dialogs.materialTypeIcon
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralError
-import com.example.ui.theme.MintSageOnPrimary
+import com.example.ui.theme.MintSageContainer
+import com.example.ui.theme.MintSageOnContainer
 import com.example.ui.theme.MintSagePrimary
 import com.example.ui.theme.StatusAssigned
 import com.example.ui.theme.StatusAssignedContainer
 import com.example.ui.theme.StatusGraded
 import com.example.ui.theme.StatusGradedContainer
-import com.example.ui.theme.StatusQueuedContainer
-import com.example.ui.theme.StatusQueuedOffline
+import com.example.ui.theme.StatusMissing
+import com.example.ui.theme.StatusMissingContainer
 import com.example.ui.theme.StatusTurnedIn
 import com.example.ui.theme.StatusTurnedInContainer
 import org.json.JSONArray
@@ -90,7 +80,7 @@ fun AssignmentDetailScreen(
     val assignment by viewModel.getAssignment(assignmentId).collectAsState(initial = null)
     val submission by viewModel.getSubmission(assignmentId).collectAsState(initial = null)
     val materials by viewModel.getMaterialsForParent(assignmentId).collectAsState(initial = emptyList())
-    val isOnline by viewModel.isOnline.collectAsState()
+    val course by viewModel.getCourse(assignment?.courseId ?: "").collectAsState(initial = null)
 
     val currentAssignment = assignment ?: return
 
@@ -99,38 +89,6 @@ fun AssignmentDetailScreen(
     }
 
     var commentText by remember { mutableStateOf("") }
-    var showAddAttachmentDialog by remember { mutableStateOf(false) }
-    var newAttachmentName by remember { mutableStateOf("") }
-
-    val attachedFiles = remember(submission?.attachmentsJson) {
-        val list = mutableStateListOf<String>()
-        try {
-            val jsonArr = JSONArray(submission?.attachmentsJson ?: "[]")
-            for (i in 0 until jsonArr.length()) {
-                list.add(jsonArr.getString(i))
-            }
-        } catch (_: Exception) {}
-        list
-    }
-
-    val documentPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            var fileName: String? = null
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0 && cursor.moveToFirst()) {
-                    fileName = cursor.getString(nameIndex)
-                }
-            }
-            val display = fileName ?: uri.lastPathSegment ?: "Attached_File"
-            if (!attachedFiles.contains(display)) {
-                attachedFiles.add(display)
-            }
-            showAddAttachmentDialog = false
-        }
-    }
 
     val privateComments = remember(submission?.privateCommentsJson) {
         val list = mutableListOf<JSONObject>()
@@ -149,7 +107,8 @@ fun AssignmentDetailScreen(
 
     val isTurnedIn = submission?.state == "TURNED_IN" || currentAssignment.submissionStatus == "TURNED_IN"
     val isGraded = submission?.state == "RETURNED" || currentAssignment.submissionStatus == "GRADED"
-    val isPendingSync = submission?.syncState?.startsWith("PENDING") == true
+    val isMissing = !isTurnedIn && !isGraded &&
+        currentAssignment.dueDate != null && currentAssignment.dueDate < System.currentTimeMillis()
 
     Column(
         modifier = modifier
@@ -187,40 +146,28 @@ fun AssignmentDetailScreen(
                     }
 
                     val (badgeColor, badgeBg, badgeText) = when {
-                        isPendingSync -> Triple(StatusQueuedOffline, StatusQueuedContainer, "Queued Offline")
                         isGraded -> Triple(
                             StatusGraded,
                             StatusGradedContainer,
                             "Graded: ${submission?.assignedGrade?.toInt() ?: currentAssignment.maxPoints.toInt()}/${currentAssignment.maxPoints.toInt()}"
                         )
                         isTurnedIn -> Triple(StatusTurnedIn, StatusTurnedInContainer, "Turned In")
+                        isMissing -> Triple(StatusMissing, StatusMissingContainer, "Missing")
                         else -> Triple(StatusAssigned, StatusAssignedContainer, "Assigned")
                     }
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = badgeBg
+                        color = badgeBg,
+                        modifier = Modifier.padding(start = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isPendingSync) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudQueue,
-                                    contentDescription = null,
-                                    tint = badgeColor,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor
-                            )
-                        }
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
@@ -229,7 +176,7 @@ fun AssignmentDetailScreen(
                     Text(
                         text = "Due: ${dateFormatter.format(Date(currentAssignment.dueDate))}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = AmberTertiary,
+                        color = if (isMissing) CoralError else AmberTertiary,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -285,45 +232,29 @@ fun AssignmentDetailScreen(
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = if (material.fileType == "PDF")
-                                            Icons.Default.PictureAsPdf
-                                        else
-                                            Icons.Default.Description,
-                                        contentDescription = null,
-                                        tint = if (material.fileType == "PDF") CoralError else MintSagePrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = material.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${material.fileType} • ${material.fileSize} • Tap to read",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-
                                 Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Cached",
-                                    tint = MintSagePrimary,
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = materialTypeIcon(material.fileType),
+                                    contentDescription = null,
+                                    tint = if (material.fileType == "PDF") CoralError else MintSagePrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = material.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = materialMeta(material),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -331,7 +262,7 @@ fun AssignmentDetailScreen(
             }
         }
 
-        // Student Work Submission Card
+        // Your Work Card
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -350,31 +281,7 @@ fun AssignmentDetailScreen(
                         fontWeight = FontWeight.Bold
                     )
 
-                    if (isPendingSync) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudQueue,
-                                    contentDescription = null,
-                                    tint = AmberTertiary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Auto-sync on connect",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AmberTertiary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    } else if (isTurnedIn) {
+                    if (isTurnedIn) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
@@ -395,189 +302,81 @@ fun AssignmentDetailScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                Button(
+                    onClick = {
+                        val link = currentAssignment.alternateLink.ifBlank { course?.alternateLink.orEmpty() }
+                        if (link.isBlank()) {
+                            viewModel.notifyMessage("No Classroom link for this item")
+                        } else {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintSageContainer,
+                        contentColor = MintSageOnContainer
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_in_classroom_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open in Google Classroom", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 OutlinedTextField(
                     value = responseText,
                     onValueChange = { responseText = it },
-                    label = { Text("Response / Solution Notes") },
-                    placeholder = { Text("Type your answer or submission notes here...") },
+                    label = { Text("My notes") },
+                    supportingText = { Text("Saved only on this phone") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("student_response_input"),
                     shape = RoundedCornerShape(14.dp),
                     minLines = 3,
-                    maxLines = 6,
-                    enabled = !isTurnedIn || isPendingSync
+                    maxLines = 6
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                if (attachedFiles.isNotEmpty()) {
-                    Text(
-                        text = "Attached Files & Links",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    attachedFiles.forEachIndexed { index, file ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AttachFile,
-                                        contentDescription = null,
-                                        tint = MintSagePrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = file,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (!isTurnedIn || isPendingSync) {
-                                    IconButton(
-                                        onClick = { attachedFiles.removeAt(index) },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove attachment",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                if (!isTurnedIn || isPendingSync) {
-                    OutlinedButton(
-                        onClick = { showAddAttachmentDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("add_attachment_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                OutlinedButton(
+                    onClick = {
+                        viewModel.saveDraft(
+                            currentAssignment.courseId,
+                            currentAssignment.id,
+                            responseText,
+                            emptyList()
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add File or Drive Link")
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("save_draft_button")
                 ) {
-                    if (!isTurnedIn) {
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.saveDraft(
-                                    currentAssignment.courseId,
-                                    currentAssignment.id,
-                                    responseText,
-                                    attachedFiles
-                                )
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("save_draft_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Save,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save Draft")
-                        }
-
-                        Button(
-                            onClick = {
-                                viewModel.turnIn(
-                                    currentAssignment.courseId,
-                                    currentAssignment.id,
-                                    responseText,
-                                    attachedFiles
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MintSagePrimary,
-                                contentColor = MintSageOnPrimary
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("turn_in_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CloudDone,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isOnline) "Turn In" else "Turn In Offline",
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.unsubmit(currentAssignment.courseId, currentAssignment.id)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("unsubmit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Undo,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Unsubmit Work")
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Save,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save notes")
                 }
             }
         }
 
-        // Private Comments Section
+        // Private Notes Section
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -594,17 +393,23 @@ fun AssignmentDetailScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Private Comments",
+                        text = "Private notes",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Only visible to you on this phone — post real comments to your teacher in Classroom.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (privateComments.isNotEmpty()) {
                     privateComments.forEach { comment ->
-                        val author = comment.optString("author", "Comment")
+                        val author = comment.optString("author", "Note")
                         val text = comment.optString("text", "")
                         val ts = comment.optLong("timestamp", System.currentTimeMillis())
 
@@ -650,7 +455,7 @@ fun AssignmentDetailScreen(
                     OutlinedTextField(
                         value = commentText,
                         onValueChange = { commentText = it },
-                        placeholder = { Text("Add private note or comment...") },
+                        placeholder = { Text("Add a private note...") },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("private_comment_input"),
@@ -671,7 +476,7 @@ fun AssignmentDetailScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Send,
-                            contentDescription = "Send private comment",
+                            contentDescription = "Save private note",
                             tint = MintSagePrimary
                         )
                     }
@@ -680,71 +485,5 @@ fun AssignmentDetailScreen(
         }
 
         Spacer(modifier = Modifier.height(20.dp))
-    }
-
-    if (showAddAttachmentDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddAttachmentDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Add Attachment", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    OutlinedButton(
-                        onClick = { documentPickerLauncher.launch(arrayOf("*/*")) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MintSagePrimary.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            tint = MintSagePrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Pick File from Device", color = MintSagePrimary)
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Or enter a file title / Drive link:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = newAttachmentName,
-                        onValueChange = { newAttachmentName = it },
-                        placeholder = { Text("e.g. Lab_Solution.pdf or drive.google.com/...") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (newAttachmentName.isNotBlank()) {
-                            attachedFiles.add(newAttachmentName.trim())
-                            newAttachmentName = ""
-                        }
-                        showAddAttachmentDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MintSagePrimary,
-                        contentColor = MintSageOnPrimary
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Attach", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddAttachmentDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

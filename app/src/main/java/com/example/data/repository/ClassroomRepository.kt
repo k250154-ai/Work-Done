@@ -194,7 +194,12 @@ class ClassroomRepository(
                     return@withContext
                 }
 
-                val remoteCourses = coursesResp.body()?.courses.orEmpty()
+                val remoteCourses = fetchAllPages(
+                    first = coursesResp,
+                    fetch = { apiService.listCourses(authHeader = authHeader, pageToken = it) },
+                    next = { it.nextPageToken }
+                ).flatMap { it.courses.orEmpty() }
+                var failures = 0
                 val existingCourses = courseDao.getAllCourses().first().associateBy { it.id }
 
                 // Remove sample demo courses once real account connects
@@ -222,6 +227,7 @@ class ClassroomRepository(
                     val teachersMap = mutableMapOf<String, Pair<String, String>>()
                     try {
                         val teachersResp = apiService.listTeachers(rc.id, authHeader)
+                        if (!teachersResp.isSuccessful) throw IllegalStateException("HTTP ${teachersResp.code()}")
                         teachersResp.body()?.teachers.orEmpty().forEach { t ->
                             val uid = t.userId ?: t.profile?.id
                             val fullName = t.profile?.name?.fullName ?: "Instructor"
@@ -230,7 +236,7 @@ class ClassroomRepository(
                                 teachersMap[uid] = fullName to email
                             }
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
 
                     val ownerPair = rc.ownerId?.let { teachersMap[it] } ?: teachersMap.values.firstOrNull()
                     val existing = existingCourses[rc.id]
@@ -250,22 +256,26 @@ class ClassroomRepository(
                         alternateLink = rc.alternateLink.orEmpty(),
                         isPinned = existing?.isPinned ?: (index < 2),
                         isDownloadedOffline = existing?.isDownloadedOffline ?: true,
-                        lastSyncedAt = System.currentTimeMillis()
+                        lastSyncedAt = System.currentTimeMillis(),
+                        createdAt = parseIsoTime(rc.creationTime)
                     )
 
                     // Topics map
                     val topicMap = mutableMapOf<String, String>()
                     try {
                         val topicsResp = apiService.listTopics(rc.id, authHeader)
+                        if (!topicsResp.isSuccessful) throw IllegalStateException("HTTP ${topicsResp.code()}")
                         topicsResp.body()?.topics.orEmpty().forEach { topic ->
                             topicMap[topic.topicId] = topic.name
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
 
                     // Announcements
                     try {
-                        val annResp = apiService.listAnnouncements(rc.id, authHeader)
-                        annResp.body()?.announcements.orEmpty().forEach { ra ->
+                        fetchAllPages(
+                            fetch = { apiService.listAnnouncements(rc.id, authHeader, pageToken = it) },
+                            next = { it.nextPageToken }
+                        ).flatMap { it.announcements.orEmpty() }.forEach { ra ->
                             val author = ra.creatorUserId?.let { teachersMap[it] } ?: ownerPair
                             val cTime = parseIsoTime(ra.creationTime)
                             val uTime = parseIsoTime(ra.updateTime, cTime)
@@ -286,21 +296,17 @@ class ClassroomRepository(
                                 parentId = ra.id
                             )
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
 
                     // Student submissions for entire course
                     val submissionsByWork = mutableMapOf<String, SubmissionEntity>()
                     try {
-                        val subResp = apiService.listStudentSubmissions(
-                            courseId = rc.id,
-                            courseWorkId = "-",
-                            authHeader = authHeader
-                        )
-                        subResp.body()?.studentSubmissions.orEmpty().forEach { rs ->
+                        fetchAllPages(
+                            fetch = { apiService.listStudentSubmissions(rc.id, "-", authHeader, pageToken = it) },
+                            next = { it.nextPageToken }
+                        ).flatMap { it.studentSubmissions.orEmpty() }.forEach { rs ->
                             val localPending = existingSubs[rs.courseWorkId]
-                            if (localPending != null && localPending.syncState.startsWith("PENDING")) {
-                                submissionsByWork[rs.courseWorkId] = localPending
-                            } else {
+                            run {
                                 val attachmentTitles = rs.assignmentSubmission?.attachments.orEmpty().mapNotNull { w ->
                                     w.driveFile?.driveFileDetail?.title
                                         ?: w.link?.title
@@ -329,12 +335,14 @@ class ClassroomRepository(
                                 newSubmissions += subEntity
                             }
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
 
                     // Coursework (Assignments)
                     try {
-                        val cwResp = apiService.listCourseWork(rc.id, authHeader)
-                        cwResp.body()?.courseWork.orEmpty().forEach { cw ->
+                        fetchAllPages(
+                            fetch = { apiService.listCourseWork(rc.id, authHeader, pageToken = it) },
+                            next = { it.nextPageToken }
+                        ).flatMap { it.courseWork.orEmpty() }.forEach { cw ->
                             val sub = submissionsByWork[cw.id]
                             val dueEpoch = combineRemoteDateTime(cw.dueDate, cw.dueTime)
                             val now = System.currentTimeMillis()
@@ -359,7 +367,8 @@ class ClassroomRepository(
                                 creationTime = parseIsoTime(cw.creationTime),
                                 updateTime = parseIsoTime(cw.updateTime),
                                 submissionStatus = derivedStatus,
-                                isSavedOffline = true
+                                isSavedOffline = true,
+                                alternateLink = cw.alternateLink.orEmpty()
                             )
 
                             newMaterials += extractMaterials(
@@ -369,12 +378,14 @@ class ClassroomRepository(
                                 parentId = cw.id
                             )
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
 
                     // CourseWork Materials
                     try {
-                        val matResp = apiService.listCourseWorkMaterials(rc.id, authHeader)
-                        matResp.body()?.courseWorkMaterials.orEmpty().forEach { cwm ->
+                        fetchAllPages(
+                            fetch = { apiService.listCourseWorkMaterials(rc.id, authHeader, pageToken = it) },
+                            next = { it.nextPageToken }
+                        ).flatMap { it.courseWorkMaterials.orEmpty() }.forEach { cwm ->
                             newMaterials += extractMaterials(
                                 wrappers = cwm.materials.orEmpty(),
                                 courseId = rc.id,
@@ -384,7 +395,7 @@ class ClassroomRepository(
                                 extraDescription = cwm.description.orEmpty()
                             )
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) { failures++ }
                 }
 
                 courseDao.insertCourses(newCourses)
@@ -394,8 +405,11 @@ class ClassroomRepository(
                 if (newSubmissions.isNotEmpty()) submissionDao.insertSubmissions(newSubmissions)
 
                 accountStore.updateLastSynced()
-                _syncMessage.value =
+                _syncMessage.value = if (failures > 0) {
+                    "Synced ${newCourses.size} classes · $failures items failed to load"
+                } else {
                     "Synced ${newCourses.size} classes & ${newAssignments.size} assignments from Google Classroom"
+                }
             } catch (e: Exception) {
                 _syncMessage.value = "Classroom sync error: ${e.localizedMessage}"
             } finally {
@@ -410,165 +424,17 @@ class ClassroomRepository(
         attachments: List<String>
     ) = withContext(Dispatchers.IO) {
         val existing = submissionDao.getSubmissionForAssignmentDirect(courseWorkId)
-        val submissionId = existing?.id ?: "sub_${courseWorkId}_student_me"
-        val attachmentsJson = JSONArray(attachments).toString()
-        val isOnline = networkMonitor.isOnline.value
-        val hasToken = !accountState.value.accessToken.isNullOrBlank()
-
         val updated = (existing ?: SubmissionEntity(
-            id = submissionId,
+            id = "sub_${courseWorkId}_student_me",
             courseId = courseId,
             courseWorkId = courseWorkId
         )).copy(
             studentResponseText = responseText,
-            attachmentsJson = attachmentsJson,
-            lastModified = System.currentTimeMillis(),
-            syncState = if (isOnline && hasToken) "SYNCED" else "PENDING_DRAFT",
-            queuedAt = if (isOnline && hasToken) null else System.currentTimeMillis()
+            attachmentsJson = JSONArray(attachments).toString(),
+            lastModified = System.currentTimeMillis()
         )
-
         submissionDao.insertSubmission(updated)
-
-        if (!isOnline || !hasToken) {
-            val queueItem = SyncQueueEntity(
-                actionType = "SAVE_DRAFT",
-                courseId = courseId,
-                courseWorkId = courseWorkId,
-                submissionId = submissionId,
-                description = "Draft response updated",
-                payloadJson = JSONObject().apply {
-                    put("text", responseText)
-                    put("attachments", JSONArray(attachments))
-                }.toString()
-            )
-            syncQueueDao.insertQueueItem(queueItem)
-            _syncMessage.value = "Draft saved locally (queued for sync)"
-        } else {
-            _syncMessage.value = "Draft saved & synced"
-        }
-    }
-
-    suspend fun turnInAssignment(
-        courseId: String,
-        courseWorkId: String,
-        responseText: String,
-        attachments: List<String>
-    ) = withContext(Dispatchers.IO) {
-        val existing = submissionDao.getSubmissionForAssignmentDirect(courseWorkId)
-        val submissionId = existing?.id ?: "sub_${courseWorkId}_student_me"
-        val isOnline = networkMonitor.isOnline.value
-        val token = accountState.value.accessToken
-        val hasToken = !token.isNullOrBlank()
-
-        val attachmentsJson = JSONArray(attachments).toString()
-        val updated = (existing ?: SubmissionEntity(
-            id = submissionId,
-            courseId = courseId,
-            courseWorkId = courseWorkId
-        )).copy(
-            state = "TURNED_IN",
-            studentResponseText = responseText,
-            attachmentsJson = attachmentsJson,
-            lastModified = System.currentTimeMillis(),
-            syncState = if (isOnline && hasToken) "SYNCED" else "PENDING_SUBMIT",
-            queuedAt = if (isOnline && hasToken) null else System.currentTimeMillis()
-        )
-
-        submissionDao.insertSubmission(updated)
-        assignmentDao.updateAssignmentStatus(courseWorkId, "TURNED_IN")
-
-        if (!isOnline || !hasToken) {
-            val queueItem = SyncQueueEntity(
-                actionType = "SUBMIT_ASSIGNMENT",
-                courseId = courseId,
-                courseWorkId = courseWorkId,
-                submissionId = submissionId,
-                description = "Turn in assignment",
-                payloadJson = JSONObject().apply {
-                    put("text", responseText)
-                    put("attachments", JSONArray(attachments))
-                }.toString()
-            )
-            syncQueueDao.insertQueueItem(queueItem)
-            _syncMessage.value = if (!isOnline) {
-                "Turned in offline. Will auto-sync when online."
-            } else {
-                "Turned in locally. Connect Google Classroom to sync."
-            }
-        } else {
-            try {
-                val resp = apiService.turnInSubmission(courseId, courseWorkId, submissionId, "Bearer $token")
-                if (resp.isSuccessful) {
-                    _syncMessage.value = "Assignment turned in to Google Classroom!"
-                } else {
-                    throw IllegalStateException("HTTP ${resp.code()}")
-                }
-            } catch (e: Exception) {
-                val queueItem = SyncQueueEntity(
-                    actionType = "SUBMIT_ASSIGNMENT",
-                    courseId = courseId,
-                    courseWorkId = courseWorkId,
-                    submissionId = submissionId,
-                    description = "Turn in assignment",
-                    lastError = e.localizedMessage
-                )
-                syncQueueDao.insertQueueItem(queueItem)
-                _syncMessage.value = "Turn-in queued for retry (${e.localizedMessage})"
-            }
-        }
-    }
-
-    suspend fun unsubmitAssignment(
-        courseId: String,
-        courseWorkId: String
-    ) = withContext(Dispatchers.IO) {
-        val existing = submissionDao.getSubmissionForAssignmentDirect(courseWorkId) ?: return@withContext
-        val submissionId = existing.id
-        val isOnline = networkMonitor.isOnline.value
-        val token = accountState.value.accessToken
-        val hasToken = !token.isNullOrBlank()
-
-        val updated = existing.copy(
-            state = "RECLAIMED_BY_STUDENT",
-            syncState = if (isOnline && hasToken) "SYNCED" else "PENDING_UNSUBMIT",
-            lastModified = System.currentTimeMillis(),
-            queuedAt = if (isOnline && hasToken) null else System.currentTimeMillis()
-        )
-
-        submissionDao.insertSubmission(updated)
-        assignmentDao.updateAssignmentStatus(courseWorkId, "ASSIGNED")
-
-        if (!isOnline || !hasToken) {
-            val queueItem = SyncQueueEntity(
-                actionType = "UNSUBMIT_ASSIGNMENT",
-                courseId = courseId,
-                courseWorkId = courseWorkId,
-                submissionId = submissionId,
-                description = "Unsubmit assignment"
-            )
-            syncQueueDao.insertQueueItem(queueItem)
-            _syncMessage.value = "Unsubmitted offline (queued for sync)"
-        } else {
-            try {
-                val resp = apiService.reclaimSubmission(courseId, courseWorkId, submissionId, "Bearer $token")
-                if (resp.isSuccessful) {
-                    _syncMessage.value = "Assignment unsubmitted in Google Classroom"
-                } else {
-                    throw IllegalStateException("HTTP ${resp.code()}")
-                }
-            } catch (e: Exception) {
-                val queueItem = SyncQueueEntity(
-                    actionType = "UNSUBMIT_ASSIGNMENT",
-                    courseId = courseId,
-                    courseWorkId = courseWorkId,
-                    submissionId = submissionId,
-                    description = "Unsubmit assignment",
-                    lastError = e.localizedMessage
-                )
-                syncQueueDao.insertQueueItem(queueItem)
-                _syncMessage.value = "Unsubmit queued for sync"
-            }
-        }
+        _syncMessage.value = "Notes saved on this phone"
     }
 
     suspend fun addPrivateComment(
@@ -592,101 +458,28 @@ class ClassroomRepository(
         }
 
         val authorLabel = accountState.value.displayName.ifBlank { "You (Student)" }
-        val commentObj = JSONObject().apply {
+        currentArray.put(JSONObject().apply {
             put("id", UUID.randomUUID().toString())
             put("author", authorLabel)
             put("text", commentText)
             put("timestamp", System.currentTimeMillis())
-        }
-        currentArray.put(commentObj)
+        })
 
-        val updated = existing.copy(
-            privateCommentsJson = currentArray.toString(),
-            lastModified = System.currentTimeMillis()
-        )
-        submissionDao.insertSubmission(updated)
-
-        if (!networkMonitor.isOnline.value) {
-            val queueItem = SyncQueueEntity(
-                actionType = "POST_PRIVATE_COMMENT",
-                courseId = existing.courseId,
-                courseWorkId = courseWorkId,
-                submissionId = existing.id,
-                description = "Private note: ${commentText.take(24)}",
-                payloadJson = commentObj.toString()
+        submissionDao.insertSubmission(
+            existing.copy(
+                privateCommentsJson = currentArray.toString(),
+                lastModified = System.currentTimeMillis()
             )
-            syncQueueDao.insertQueueItem(queueItem)
-            _syncMessage.value = "Note saved offline (queued)"
-        } else {
-            _syncMessage.value = "Private note saved"
-        }
+        )
+        _syncMessage.value = "Note saved on this phone"
     }
 
+    // Nothing is queued anymore; this only purges leftovers from older app versions.
     suspend fun processPendingSyncQueue() = withContext(Dispatchers.IO) {
-        if (_isSyncing.value) return@withContext
-        if (!networkMonitor.isOnline.value) return@withContext
-
-        val pending = syncQueueDao.getPendingItems()
-        if (pending.isEmpty()) return@withContext
-
-        _isSyncing.value = true
-        _syncMessage.value = "Syncing ${pending.size} pending item(s)..."
-
-        try {
-            val token = accountState.value.accessToken
-            for (item in pending) {
-                syncQueueDao.updateQueueItem(item.copy(status = "SYNCING"))
-
-                if (!token.isNullOrBlank()) {
-                    when (item.actionType) {
-                        "SUBMIT_ASSIGNMENT" -> {
-                            val resp = apiService.turnInSubmission(
-                                item.courseId,
-                                item.courseWorkId,
-                                item.submissionId,
-                                "Bearer $token"
-                            )
-                            if (!resp.isSuccessful) {
-                                throw IllegalStateException("Turn-in HTTP ${resp.code()}")
-                            }
-                        }
-                        "UNSUBMIT_ASSIGNMENT" -> {
-                            val resp = apiService.reclaimSubmission(
-                                item.courseId,
-                                item.courseWorkId,
-                                item.submissionId,
-                                "Bearer $token"
-                            )
-                            if (!resp.isSuccessful) {
-                                throw IllegalStateException("Reclaim HTTP ${resp.code()}")
-                            }
-                        }
-                    }
-                } else {
-                    kotlinx.coroutines.delay(450)
-                }
-
-                val sub = submissionDao.getSubmissionById(item.submissionId)
-                if (sub != null) {
-                    submissionDao.updateSubmission(
-                        sub.copy(
-                            syncState = "SYNCED",
-                            queuedAt = null,
-                            lastModified = System.currentTimeMillis()
-                        )
-                    )
-                }
-
-                syncQueueDao.updateQueueItem(item.copy(status = "COMPLETED"))
-            }
-
-            syncQueueDao.clearCompleted()
-            _syncMessage.value = "All pending changes synced!"
-        } catch (e: Exception) {
-            _syncMessage.value = "Sync paused: ${e.localizedMessage}"
-        } finally {
-            _isSyncing.value = false
-        }
+        syncQueueDao.getAllQueueItems().first().forEach { syncQueueDao.deleteQueueItem(it.id) }
+        submissionDao.getAllSubmissions().first()
+            .filter { it.syncState.startsWith("PENDING") }
+            .forEach { submissionDao.updateSubmission(it.copy(syncState = "SYNCED", queuedAt = null)) }
     }
 
     suspend fun manualSyncNow() = withContext(Dispatchers.IO) {
@@ -713,6 +506,22 @@ class ClassroomRepository(
 
     fun notifyMessage(msg: String) {
         _syncMessage.value = msg
+    }
+
+    private suspend fun <T> fetchAllPages(
+        first: retrofit2.Response<T>? = null,
+        fetch: suspend (String?) -> retrofit2.Response<T>,
+        next: (T) -> String?
+    ): List<T> {
+        val pages = mutableListOf<T>()
+        var resp = first ?: fetch(null)
+        while (true) {
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code()}")
+            val body = resp.body() ?: break
+            pages += body
+            resp = fetch(next(body) ?: break)
+        }
+        return pages
     }
 
     private fun extractMaterials(
@@ -813,6 +622,8 @@ class ClassroomRepository(
         val lower = title.lowercase(Locale.US)
         return when {
             lower.endsWith(".pdf") -> "PDF"
+            listOf(".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif").any { lower.endsWith(it) } ||
+                lower.startsWith("whatsapp image") -> "IMAGE"
             lower.endsWith(".cpp") || lower.endsWith(".kt") || lower.endsWith(".py") || lower.endsWith(".java") -> "CODE"
             lower.endsWith(".ppt") || lower.endsWith(".pptx") -> "SLIDE"
             lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".csv") -> "SHEET"

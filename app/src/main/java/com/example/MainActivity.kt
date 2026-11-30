@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme(darkTheme = true) {
+            MyApplicationTheme {
                 ClassSyncApp()
             }
         }
@@ -94,7 +94,6 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
     val allAssignments by viewModel.allAssignments.collectAsState()
     val submissions by viewModel.repository.allSubmissionsFlow.collectAsState(initial = emptyList())
     val pendingQueueCount by viewModel.pendingQueueCount.collectAsState()
-    val syncQueueItems by viewModel.syncQueueItems.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val isSimulatedOffline by viewModel.isSimulatedOffline.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
@@ -163,7 +162,6 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                         viewModel.selectCourse(null)
                     }
                 },
-                onToggleOfflineMode = { viewModel.toggleSimulatedOffline() },
                 onOpenSyncDialog = { viewModel.setShowSyncDialog(true) },
                 onOpenSettingsDialog = { viewModel.setShowSettingsDialog(true) },
                 onManualSync = { viewModel.manualSyncNow() }
@@ -323,7 +321,6 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         isOpen = showSyncDialog,
         isOnline = isOnline,
         isSyncing = isSyncing,
-        syncQueue = syncQueueItems,
         onManualSync = { viewModel.manualSyncNow() },
         onDismiss = { viewModel.setShowSyncDialog(false) }
     )

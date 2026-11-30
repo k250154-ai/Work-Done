@@ -28,7 +28,8 @@ data class RemoteCourse(
     @Json(name = "ownerId") val ownerId: String? = null,
     @Json(name = "courseState") val courseState: String? = null,
     @Json(name = "alternateLink") val alternateLink: String? = null,
-    @Json(name = "enrollmentCode") val enrollmentCode: String? = null
+    @Json(name = "enrollmentCode") val enrollmentCode: String? = null,
+    @Json(name = "creationTime") val creationTime: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -187,7 +188,8 @@ data class RemoteForm(
 
 @JsonClass(generateAdapter = true)
 data class StudentSubmissionsResponse(
-    @Json(name = "studentSubmissions") val studentSubmissions: List<RemoteStudentSubmission>? = null
+    @Json(name = "studentSubmissions") val studentSubmissions: List<RemoteStudentSubmission>? = null,
+    @Json(name = "nextPageToken") val nextPageToken: String? = null
 )
 
 @JsonClass(generateAdapter = true)

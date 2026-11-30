@@ -31,11 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -67,6 +64,8 @@ import com.example.data.local.entities.CourseMaterialEntity
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.SegmentedPillTabs
 import com.example.ui.components.pressScaleClickable
+import com.example.ui.dialogs.materialMeta
+import com.example.ui.dialogs.materialTypeIcon
 import com.example.ui.theme.BannerGradientArt
 import com.example.ui.theme.BannerGradientHistory
 import com.example.ui.theme.BannerGradientLiterature
@@ -131,6 +130,7 @@ fun CourseDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clipToBounds()
                     .background(Brush.linearGradient(gradientColors))
             ) {
                 Canvas(modifier = Modifier.matchParentSize()) {
@@ -166,33 +166,6 @@ fun CourseDetailScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color.White.copy(alpha = 0.88f)
                                 )
-                            }
-                        }
-
-                        if (currentCourse.isDownloadedOffline) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.Black.copy(alpha = 0.28f),
-                                modifier = Modifier.padding(start = 8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudDone,
-                                        contentDescription = null,
-                                        tint = MintSagePrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Offline",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
                             }
                         }
                     }
@@ -407,7 +380,10 @@ fun ClassworkTabContent(
             )
         }
     } else {
-        val groupedByTopic = assignments.groupBy { it.topic }
+        val groupedByTopic = assignments
+            .sortedWith(compareBy<AssignmentEntity> { it.dueDate == null }.thenBy { it.dueDate })
+            .groupBy { it.topic }
+        val now = System.currentTimeMillis()
         val dateFormatter = SimpleDateFormat("MMM d", Locale.getDefault())
 
         LazyColumn(
@@ -487,10 +463,11 @@ fun ClassworkTabContent(
                                 }
                             }
 
-                            val (statusColor, statusBg, statusLabel) = when (assignment.submissionStatus) {
-                                "TURNED_IN" -> Triple(StatusTurnedIn, StatusTurnedInContainer, "Turned in")
-                                "GRADED" -> Triple(StatusGraded, StatusGradedContainer, "Graded")
-                                "MISSING" -> Triple(StatusMissing, StatusMissingContainer, "Missing")
+                            val pastDue = assignment.dueDate != null && assignment.dueDate < now
+                            val (statusColor, statusBg, statusLabel) = when {
+                                assignment.submissionStatus == "TURNED_IN" -> Triple(StatusTurnedIn, StatusTurnedInContainer, "Turned in")
+                                assignment.submissionStatus == "GRADED" -> Triple(StatusGraded, StatusGradedContainer, "Graded")
+                                pastDue -> Triple(StatusMissing, StatusMissingContainer, "Missing")
                                 else -> Triple(StatusAssigned, StatusAssignedContainer, "Assigned")
                             }
 
@@ -571,10 +548,7 @@ fun MaterialsTabContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (material.fileType == "PDF")
-                                        Icons.Default.PictureAsPdf
-                                    else
-                                        Icons.Default.Description,
+                                    imageVector = materialTypeIcon(material.fileType),
                                     contentDescription = null,
                                     tint = if (material.fileType == "PDF") CoralError else SkySecondary,
                                     modifier = Modifier.size(22.dp)
@@ -590,19 +564,12 @@ fun MaterialsTabContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${material.fileType} • ${material.fileSize} • Tap to view",
+                                    text = materialMeta(material),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Cached",
-                            tint = MintSagePrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
                     }
                 }
             }

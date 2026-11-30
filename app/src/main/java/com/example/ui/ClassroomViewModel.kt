@@ -8,7 +8,6 @@ import com.example.data.local.entities.AssignmentEntity
 import com.example.data.local.entities.CourseEntity
 import com.example.data.local.entities.CourseMaterialEntity
 import com.example.data.local.entities.SubmissionEntity
-import com.example.data.local.entities.SyncQueueEntity
 import com.example.data.preferences.GoogleAccountState
 import com.example.data.repository.ClassroomRepository
 import com.example.util.NetworkMonitor
@@ -37,9 +36,6 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
 
     val pendingQueueCount: StateFlow<Int> = repository.pendingQueueCountFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    val syncQueueItems: StateFlow<List<SyncQueueEntity>> = repository.syncQueueFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isSyncing: StateFlow<Boolean> = repository.isSyncing
     val syncMessage: StateFlow<String?> = repository.syncMessage
@@ -104,18 +100,6 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
     fun saveDraft(courseId: String, courseWorkId: String, text: String, attachments: List<String>) {
         viewModelScope.launch {
             repository.saveSubmissionDraft(courseId, courseWorkId, text, attachments)
-        }
-    }
-
-    fun turnIn(courseId: String, courseWorkId: String, text: String, attachments: List<String>) {
-        viewModelScope.launch {
-            repository.turnInAssignment(courseId, courseWorkId, text, attachments)
-        }
-    }
-
-    fun unsubmit(courseId: String, courseWorkId: String) {
-        viewModelScope.launch {
-            repository.unsubmitAssignment(courseId, courseWorkId)
         }
     }
 
