@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">ClassSync</string>
+    <string name="google_oauth_client_id">917421365986-tq7rrdqgdqcifqkj95gsbrom55gsqrbu.apps.googleusercontent.com</string>
+    <string name="connect_classroom">Connect Google Classroom</string>
+    <string name="sync_now">Sync Now</string>
+    <string name="offline_working">Working Offline</string>
 </resources>

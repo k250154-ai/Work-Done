@@ -36,4 +36,10 @@ interface CourseDao {
 
     @Query("DELETE FROM courses WHERE id = :id")
     suspend fun deleteCourse(id: String)
+
+    @Query("DELETE FROM courses WHERE id IN (:ids)")
+    suspend fun deleteCoursesByIds(ids: List<String>)
+
+    @Query("DELETE FROM courses")
+    suspend fun deleteAllCourses()
 }

@@ -6,8 +6,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,6 +25,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -37,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.ClassroomTopBar
@@ -48,7 +59,8 @@ import com.example.ui.screens.assignment_detail.AssignmentDetailScreen
 import com.example.ui.screens.course_detail.CourseDetailScreen
 import com.example.ui.screens.courses.CoursesScreen
 import com.example.ui.screens.todo.TodoProgressScreen
-import com.example.ui.theme.ClassroomPrimary
+import com.example.ui.theme.MintSageContainer
+import com.example.ui.theme.MintSagePrimary
 import com.example.ui.theme.MyApplicationTheme
 
 class MainActivity : ComponentActivity() {
@@ -56,11 +68,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme {
+            MyApplicationTheme(darkTheme = true) {
                 ClassSyncApp()
             }
         }
     }
+}
+
+private data class NavDestinationState(
+    val assignmentId: String?,
+    val courseId: String?,
+    val navTab: Int
+) {
+    val depth: Int
+        get() = when {
+            assignmentId != null -> 2
+            courseId != null -> 1
+            else -> 0
+        }
 }
 
 @Composable
@@ -74,7 +99,7 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
     val isSimulatedOffline by viewModel.isSimulatedOffline.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncMessage by viewModel.syncMessage.collectAsState()
-    val googleToken by viewModel.googleToken.collectAsState()
+    val accountState by viewModel.accountState.collectAsState()
 
     val selectedCourseId by viewModel.selectedCourseId.collectAsState()
     val selectedAssignmentId by viewModel.selectedAssignmentId.collectAsState()
@@ -82,7 +107,7 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
     val showSyncDialog by viewModel.showSyncDialog.collectAsState()
     val showSettingsDialog by viewModel.showSettingsDialog.collectAsState()
 
-    var selectedNavTab by remember { mutableIntStateOf(0) } // 0 = Classes, 1 = To-Do
+    var selectedNavTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(syncMessage) {
@@ -93,7 +118,6 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         }
     }
 
-    // Handle Android system back button properly
     BackHandler(enabled = selectedAssignmentId != null || selectedCourseId != null) {
         if (selectedAssignmentId != null) {
             viewModel.selectAssignment(null)
@@ -114,7 +138,7 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
 
     val topBarSubtitle = when {
         selectedAssignmentId != null -> currentCourse?.name
-        selectedCourseId != null -> currentCourse?.section
+        selectedCourseId != null -> currentCourse?.section?.takeIf { it.isNotBlank() }
         else -> null
     }
 
@@ -122,12 +146,13 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             ClassroomTopBar(
                 title = topBarTitle,
                 subtitle = topBarSubtitle,
+                accountState = accountState,
                 isOnline = isOnline,
-                isSimulatedOffline = isSimulatedOffline,
                 isSyncing = isSyncing,
                 pendingQueueCount = pendingQueueCount,
                 canNavigateBack = canNavigateBack,
@@ -145,35 +170,70 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            if (!canNavigateBack) {
-                NavigationBar(
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    NavigationBarItem(
-                        selected = selectedNavTab == 0,
-                        onClick = { selectedNavTab = 0 },
-                        icon = { Icon(Icons.Default.School, contentDescription = "Classes") },
-                        label = { Text("Classes", fontWeight = if (selectedNavTab == 0) FontWeight.Bold else FontWeight.Normal) },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = ClassroomPrimary.copy(alpha = 0.15f),
-                            selectedIconColor = ClassroomPrimary,
-                            selectedTextColor = ClassroomPrimary
-                        ),
-                        modifier = Modifier.testTag("nav_item_classes")
+            AnimatedVisibility(
+                visible = !canNavigateBack,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
+                Column {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
-                    NavigationBarItem(
-                        selected = selectedNavTab == 1,
-                        onClick = { selectedNavTab = 1 },
-                        icon = { Icon(Icons.Default.Assignment, contentDescription = "To-Do") },
-                        label = { Text("To-Do", fontWeight = if (selectedNavTab == 1) FontWeight.Bold else FontWeight.Normal) },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = ClassroomPrimary.copy(alpha = 0.15f),
-                            selectedIconColor = ClassroomPrimary,
-                            selectedTextColor = ClassroomPrimary
-                        ),
-                        modifier = Modifier.testTag("nav_item_todo")
-                    )
+                    NavigationBar(
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        NavigationBarItem(
+                            selected = selectedNavTab == 0,
+                            onClick = { selectedNavTab = 0 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selectedNavTab == 0) Icons.Filled.School else Icons.Outlined.School,
+                                    contentDescription = "Classes"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Classes",
+                                    fontWeight = if (selectedNavTab == 0) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MintSageContainer,
+                                selectedIconColor = MintSagePrimary,
+                                selectedTextColor = MintSagePrimary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_item_classes")
+                        )
+                        NavigationBarItem(
+                            selected = selectedNavTab == 1,
+                            onClick = { selectedNavTab = 1 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selectedNavTab == 1) Icons.Filled.Assignment else Icons.Outlined.Assignment,
+                                    contentDescription = "To-Do"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "To-Do",
+                                    fontWeight = if (selectedNavTab == 1) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MintSageContainer,
+                                selectedIconColor = MintSagePrimary,
+                                selectedTextColor = MintSagePrimary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_item_todo")
+                        )
+                    }
                 }
             }
         },
@@ -184,35 +244,50 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Offline Notification Banner
             OfflineBanner(
                 isOnline = isOnline,
                 pendingQueueCount = pendingQueueCount,
                 onGoOnline = { viewModel.toggleSimulatedOffline() }
             )
 
-            // Screen content transition
             AnimatedContent(
-                targetState = Triple(selectedAssignmentId, selectedCourseId, selectedNavTab),
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                targetState = NavDestinationState(selectedAssignmentId, selectedCourseId, selectedNavTab),
+                transitionSpec = {
+                    when {
+                        targetState.depth > initialState.depth -> {
+                            (slideInHorizontally(tween(260)) { it / 3 } +
+                                fadeIn(tween(220)) +
+                                scaleIn(initialScale = 0.97f, animationSpec = tween(260))) togetherWith
+                                (slideOutHorizontally(tween(220)) { -it / 5 } + fadeOut(tween(170)))
+                        }
+                        targetState.depth < initialState.depth -> {
+                            (slideInHorizontally(tween(260)) { -it / 4 } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(170)))
+                        }
+                        else -> {
+                            (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
+                                fadeOut(tween(150))
+                        }
+                    }
+                },
                 label = "ScreenTransition",
                 modifier = Modifier.weight(1f)
-            ) { (assignmentId, courseId, navTab) ->
+            ) { dest ->
                 when {
-                    assignmentId != null -> {
+                    dest.assignmentId != null -> {
                         AssignmentDetailScreen(
-                            assignmentId = assignmentId,
+                            assignmentId = dest.assignmentId,
                             viewModel = viewModel
                         )
                     }
-                    courseId != null -> {
+                    dest.courseId != null -> {
                         CourseDetailScreen(
-                            courseId = courseId,
+                            courseId = dest.courseId,
                             viewModel = viewModel,
                             onSelectAssignment = { viewModel.selectAssignment(it) }
                         )
                     }
-                    navTab == 1 -> {
+                    dest.navTab == 1 -> {
                         TodoProgressScreen(
                             assignments = allAssignments,
                             courses = courses,
@@ -225,6 +300,10 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                         CoursesScreen(
                             courses = courses,
                             allAssignments = allAssignments,
+                            accountState = accountState,
+                            isSyncing = isSyncing,
+                            onManualSync = { viewModel.manualSyncNow() },
+                            onOpenAccountDialog = { viewModel.setShowSettingsDialog(true) },
                             onSelectCourse = { viewModel.selectCourse(it) },
                             onTogglePinned = { cId, pinned -> viewModel.toggleCoursePinned(cId, pinned) },
                             onToggleOfflineDownload = { cId, downloaded -> viewModel.toggleCourseDownload(cId, downloaded) }
@@ -235,13 +314,11 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         }
     }
 
-    // File Preview Dialog (for full offline reading)
     FilePreviewDialog(
         material = previewMaterial,
         onDismiss = { viewModel.openMaterialPreview(null) }
     )
 
-    // Sync Manager Dialog
     SyncManagerDialog(
         isOpen = showSyncDialog,
         isOnline = isOnline,
@@ -251,12 +328,16 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         onDismiss = { viewModel.setShowSyncDialog(false) }
     )
 
-    // Account & Offline Settings Dialog
     AccountSettingsDialog(
         isOpen = showSettingsDialog,
-        currentGoogleToken = googleToken,
+        accountState = accountState,
         isSimulatedOffline = isSimulatedOffline,
-        onSaveToken = { viewModel.setGoogleToken(it) },
+        isSyncing = isSyncing,
+        onConnectToken = { token, email, name, avatar ->
+            viewModel.connectWithGoogleToken(token, email, name, avatar)
+        },
+        onDisconnectAccount = { viewModel.disconnectGoogleAccount() },
+        onManualSync = { viewModel.manualSyncNow() },
         onToggleOfflineMode = { viewModel.toggleSimulatedOffline() },
         onDismiss = { viewModel.setShowSettingsDialog(false) }
     )

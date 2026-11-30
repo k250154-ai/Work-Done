@@ -1,79 +1,93 @@
 package com.example.ui.theme
 
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.app.Activity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.core.view.WindowCompat
 
 private val DarkColorScheme = darkColorScheme(
-    primary = ClassroomPrimaryDark,
-    onPrimary = ClassroomOnPrimaryDark,
-    primaryContainer = ClassroomPrimaryContainerDark,
-    onPrimaryContainer = ClassroomOnPrimaryContainerDark,
-    secondary = ClassroomSecondaryDark,
-    onSecondary = ClassroomOnSecondaryDark,
-    secondaryContainer = ClassroomSecondaryContainerDark,
-    onSecondaryContainer = ClassroomOnSecondaryContainerDark,
-    tertiary = ClassroomTertiaryDark,
-    onTertiary = ClassroomOnTertiaryDark,
-    tertiaryContainer = ClassroomTertiaryContainerDark,
-    onTertiaryContainer = ClassroomOnTertiaryContainerDark,
-    background = ClassroomBackgroundDark,
-    onBackground = ClassroomOnBackgroundDark,
-    surface = ClassroomSurfaceDark,
-    onSurface = ClassroomOnSurfaceDark,
-    surfaceVariant = ClassroomSurfaceVariantDark,
-    onSurfaceVariant = ClassroomOnSurfaceVariantDark,
-    outline = ClassroomOutline,
-    outlineVariant = ClassroomOutlineVariant
+    primary = MintSagePrimary,
+    onPrimary = MintSageOnPrimary,
+    primaryContainer = MintSageContainer,
+    onPrimaryContainer = MintSageOnContainer,
+    secondary = SkySecondary,
+    onSecondary = SkyOnSecondary,
+    secondaryContainer = SkyContainer,
+    onSecondaryContainer = SkyOnContainer,
+    tertiary = AmberTertiary,
+    onTertiary = AmberOnTertiary,
+    tertiaryContainer = AmberContainer,
+    onTertiaryContainer = AmberOnContainer,
+    error = CoralError,
+    onError = CoralOnError,
+    errorContainer = CoralContainer,
+    onErrorContainer = CoralOnContainer,
+    background = ObsidianBackground,
+    onBackground = TextPrimaryDark,
+    surface = ObsidianSurface,
+    onSurface = TextPrimaryDark,
+    surfaceVariant = ObsidianSurfaceVariant,
+    onSurfaceVariant = TextSecondaryDark,
+    surfaceContainerLowest = ObsidianBackground,
+    surfaceContainerLow = ObsidianSurface,
+    surfaceContainer = ObsidianSurfaceElevated,
+    surfaceContainerHigh = ObsidianSurfaceVariant,
+    outline = ObsidianBorder,
+    outlineVariant = ObsidianBorderSubtle
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = ClassroomPrimary,
-    onPrimary = ClassroomOnPrimary,
-    primaryContainer = ClassroomPrimaryContainer,
-    onPrimaryContainer = ClassroomOnPrimaryContainer,
-    secondary = ClassroomSecondary,
-    onSecondary = ClassroomOnSecondary,
-    secondaryContainer = ClassroomSecondaryContainer,
-    onSecondaryContainer = ClassroomOnSecondaryContainer,
-    tertiary = ClassroomTertiary,
-    onTertiary = ClassroomOnTertiary,
-    tertiaryContainer = ClassroomTertiaryContainer,
-    onTertiaryContainer = ClassroomOnTertiaryContainer,
-    background = ClassroomBackground,
-    onBackground = ClassroomOnBackground,
-    surface = ClassroomSurface,
-    onSurface = ClassroomOnSurface,
-    surfaceVariant = ClassroomSurfaceVariant,
-    onSurfaceVariant = ClassroomOnSurfaceVariant,
-    outline = ClassroomOutline,
-    outlineVariant = ClassroomOutlineVariant
+    primary = ClassroomPrimaryLight,
+    onPrimary = Color.White,
+    secondary = Color(0xFF1A73E8),
+    onSecondary = Color.White,
+    tertiary = Color(0xFFE37400),
+    onTertiary = Color.White,
+    background = ClassroomBackgroundLight,
+    onBackground = Color(0xFF191C19),
+    surface = ClassroomSurfaceLight,
+    onSurface = Color(0xFF191C19)
+)
+
+val AppShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false, // Keep Google Classroom branded look consistent
+    darkTheme: Boolean = true, // Dark mode flagship experience
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
         }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
     }
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = AppTypography,
+        shapes = AppShapes,
         content = content
     )
 }

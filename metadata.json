@@ -1,6 +1,6 @@
 {
   "name": "ClassSync",
-  "description": "Offline-first Google Classroom companion for viewing courses, assignments, announcements, and submitting coursework with auto-sync.",
+  "description": "Dark-mode Google Classroom companion with Google account sync, offline coursework caching, and auto-sync submission queue.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

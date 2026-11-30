@@ -9,6 +9,7 @@ import com.example.data.local.entities.CourseEntity
 import com.example.data.local.entities.CourseMaterialEntity
 import com.example.data.local.entities.SubmissionEntity
 import com.example.data.local.entities.SyncQueueEntity
+import com.example.data.preferences.GoogleAccountState
 import com.example.data.repository.ClassroomRepository
 import com.example.util.NetworkMonitor
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,8 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
     val isSimulatedOffline: StateFlow<Boolean> = networkMonitor.simulatedOffline
 
+    val accountState: StateFlow<GoogleAccountState> = repository.accountState
+
     val courses: StateFlow<List<CourseEntity>> = repository.coursesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -40,9 +43,7 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
 
     val isSyncing: StateFlow<Boolean> = repository.isSyncing
     val syncMessage: StateFlow<String?> = repository.syncMessage
-    val googleToken: StateFlow<String?> = repository.googleToken
 
-    // Navigation and selection state
     private val _selectedCourseId = MutableStateFlow<String?>(null)
     val selectedCourseId: StateFlow<String?> = _selectedCourseId.asStateFlow()
 
@@ -124,8 +125,30 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun setGoogleToken(token: String?) {
-        repository.setGoogleToken(token)
+    fun connectWithGoogleToken(
+        accessToken: String,
+        fallbackEmail: String? = null,
+        fallbackName: String? = null,
+        fallbackAvatar: String? = null
+    ) {
+        viewModelScope.launch {
+            repository.connectWithGoogleToken(
+                accessToken = accessToken,
+                fallbackEmail = fallbackEmail,
+                fallbackName = fallbackName,
+                fallbackAvatar = fallbackAvatar
+            )
+        }
+    }
+
+    fun disconnectGoogleAccount() {
+        viewModelScope.launch {
+            repository.disconnectGoogleAccount(restoreDemoPreview = true)
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        repository.notifyMessage(message)
     }
 
     fun clearSyncMessage() {

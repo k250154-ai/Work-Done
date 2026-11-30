@@ -20,4 +20,10 @@ interface AnnouncementDao {
 
     @Query("UPDATE announcements SET isRead = 1 WHERE id = :id")
     suspend fun markAsRead(id: String)
+
+    @Query("DELETE FROM announcements WHERE courseId IN (:courseIds)")
+    suspend fun deleteByCourseIds(courseIds: List<String>)
+
+    @Query("DELETE FROM announcements")
+    suspend fun deleteAllAnnouncements()
 }

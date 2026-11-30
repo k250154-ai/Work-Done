@@ -1,10 +1,20 @@
 package com.example.ui.screens.course_detail
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,24 +30,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
-import androidx.compose.material.icons.filled.Book
-import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Feed
-import androidx.compose.material.icons.filled.Grade
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,33 +53,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.entities.AnnouncementEntity
 import com.example.data.local.entities.AssignmentEntity
-import com.example.data.local.entities.CourseEntity
 import com.example.data.local.entities.CourseMaterialEntity
 import com.example.ui.ClassroomViewModel
+import com.example.ui.components.SegmentedPillTabs
+import com.example.ui.components.pressScaleClickable
 import com.example.ui.theme.BannerGradientArt
 import com.example.ui.theme.BannerGradientHistory
 import com.example.ui.theme.BannerGradientLiterature
 import com.example.ui.theme.BannerGradientMath
 import com.example.ui.theme.BannerGradientScience
-import com.example.ui.theme.ClassroomPrimary
-import com.example.ui.theme.ClassroomSecondary
-import com.example.ui.theme.ClassroomTertiary
+import com.example.ui.theme.CoralContainer
+import com.example.ui.theme.CoralError
+import com.example.ui.theme.MintSageContainer
+import com.example.ui.theme.MintSagePrimary
+import com.example.ui.theme.SkyContainer
+import com.example.ui.theme.SkySecondary
 import com.example.ui.theme.StatusAssigned
+import com.example.ui.theme.StatusAssignedContainer
 import com.example.ui.theme.StatusGraded
-import com.example.ui.theme.StatusQueuedOffline
+import com.example.ui.theme.StatusGradedContainer
+import com.example.ui.theme.StatusMissing
+import com.example.ui.theme.StatusMissingContainer
 import com.example.ui.theme.StatusTurnedIn
+import com.example.ui.theme.StatusTurnedInContainer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CourseDetailScreen(
     courseId: String,
@@ -85,8 +102,9 @@ fun CourseDetailScreen(
     val announcements by viewModel.getAnnouncements(courseId).collectAsState(initial = emptyList())
     val assignments by viewModel.getCourseAssignments(courseId).collectAsState(initial = emptyList())
     val materials by viewModel.getMaterialsForCourse(courseId).collectAsState(initial = emptyList())
+    val isSyncing by viewModel.isSyncing.collectAsState()
 
-    var selectedTabIndex by remember { mutableIntStateOf(1) } // Default to Classwork tab
+    var selectedTabIndex by remember { mutableIntStateOf(1) }
     val tabs = listOf("Stream", "Classwork", "Materials")
 
     val currentCourse = course ?: return
@@ -99,129 +117,159 @@ fun CourseDetailScreen(
         else -> BannerGradientMath
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("course_detail_screen")
+    PullToRefreshBox(
+        isRefreshing = isSyncing,
+        onRefresh = { viewModel.manualSyncNow() },
+        modifier = modifier.fillMaxSize()
     ) {
-        // Course Header Banner
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(Brush.horizontalGradient(gradientColors))
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .fillMaxSize()
+                .testTag("course_detail_screen")
         ) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentCourse.name,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        if (currentCourse.section.isNotBlank()) {
-                            Text(
-                                text = "${currentCourse.section} • ${currentCourse.room}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                        }
-                    }
+            // Course Banner Header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.linearGradient(gradientColors))
+            ) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.08f),
+                        radius = size.height * 0.85f,
+                        center = Offset(size.width * 0.92f, size.height * 0.2f)
+                    )
+                }
 
-                    if (currentCourse.isDownloadedOffline) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color.White.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(start = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDone,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentCourse.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            val meta = listOf(currentCourse.section, currentCourse.room)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Offline",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.88f)
                                 )
                             }
                         }
+
+                        if (currentCourse.isDownloadedOffline) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.Black.copy(alpha = 0.28f),
+                                modifier = Modifier.padding(start = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = null,
+                                        tint = MintSagePrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Offline",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val teacherLabel = if (currentCourse.ownerEmail.isNotBlank())
+                            "${currentCourse.ownerName} (${currentCourse.ownerEmail})"
+                        else
+                            currentCourse.ownerName
+                        Text(
+                            text = teacherLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(10.dp))
+            // Segmented Pill Tab Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                SegmentedPillTabs(
+                    tabs = tabs,
+                    selectedIndex = selectedTabIndex,
+                    onSelectTab = { selectedTabIndex = it },
+                    tagPrefix = "tab"
+                )
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(16.dp)
+            // Smooth Horizontal Sliding Tab Content
+            AnimatedContent(
+                targetState = selectedTabIndex,
+                transitionSpec = {
+                    val forward = targetState > initialState
+                    (slideInHorizontally(tween(240)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(180)) { if (forward) -it / 6 else it / 6 } + fadeOut(tween(150)))
+                },
+                label = "CourseDetailTabs",
+                modifier = Modifier.weight(1f)
+            ) { tabIndex ->
+                when (tabIndex) {
+                    0 -> StreamTabContent(
+                        announcements = announcements,
+                        materials = materials,
+                        onOpenMaterial = { viewModel.openMaterialPreview(it) }
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${currentCourse.ownerName} (${currentCourse.ownerEmail})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.9f)
+                    1 -> ClassworkTabContent(
+                        assignments = assignments,
+                        onSelectAssignment = onSelectAssignment
+                    )
+                    else -> MaterialsTabContent(
+                        materials = materials,
+                        onOpenMaterial = { viewModel.openMaterialPreview(it) }
                     )
                 }
             }
-        }
-
-        // Navigation Tabs
-        androidx.compose.material3.TabRow(
-            selectedTabIndex = selectedTabIndex,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            tabs.forEachIndexed { index, title ->
-                Tab(
-                    selected = selectedTabIndex == index,
-                    onClick = { selectedTabIndex = index },
-                    text = {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (selectedTabIndex == index) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    modifier = Modifier.testTag("tab_$title")
-                )
-            }
-        }
-
-        // Tab Content
-        when (selectedTabIndex) {
-            0 -> StreamTabContent(
-                announcements = announcements,
-                onOpenMaterial = { viewModel.openMaterialPreview(it) }
-            )
-            1 -> ClassworkTabContent(
-                assignments = assignments,
-                onSelectAssignment = onSelectAssignment
-            )
-            2 -> MaterialsTabContent(
-                materials = materials,
-                onOpenMaterial = { viewModel.openMaterialPreview(it) }
-            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StreamTabContent(
     announcements: List<AnnouncementEntity>,
+    materials: List<CourseMaterialEntity>,
     onOpenMaterial: (CourseMaterialEntity) -> Unit
 ) {
     val dateFormatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
@@ -242,15 +290,19 @@ fun StreamTabContent(
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(announcements, key = { it.id }) { announcement ->
+                val attached = materials.filter { it.parentId == announcement.id }
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -258,13 +310,13 @@ fun StreamTabContent(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(ClassroomPrimary),
+                                    .background(MintSageContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = announcement.authorName.take(1),
+                                    text = announcement.authorName.take(1).uppercase(),
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White,
+                                    color = MintSagePrimary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -283,13 +335,52 @@ fun StreamTabContent(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (announcement.text.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = announcement.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                lineHeight = 22.sp
+                            )
+                        }
 
-                        Text(
-                            text = announcement.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            lineHeight = 22.sp
-                        )
+                        if (attached.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                attached.forEach { mat ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .pressScaleClickable { onOpenMaterial(mat) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AttachFile,
+                                                contentDescription = null,
+                                                tint = MintSagePrimary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = mat.title,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -321,34 +412,37 @@ fun ClassworkTabContent(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             groupedByTopic.forEach { (topic, topicAssignments) ->
-                item {
+                item(key = "topic_$topic") {
                     Text(
                         text = topic,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = ClassroomPrimary,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                        color = MintSagePrimary,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                     )
                 }
 
                 items(topicAssignments, key = { it.id }) { assignment ->
                     Card(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectAssignment(assignment.id) }
+                            .clip(RoundedCornerShape(16.dp))
+                            .animateItem()
+                            .pressScaleClickable { onSelectAssignment(assignment.id) }
                             .testTag("assignment_item_${assignment.id}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(15.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -360,14 +454,14 @@ fun ClassworkTabContent(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(ClassroomPrimary.copy(alpha = 0.12f)),
+                                        .background(MintSageContainer),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Assignment,
                                         contentDescription = null,
-                                        tint = ClassroomPrimary,
-                                        modifier = Modifier.size(22.dp)
+                                        tint = MintSagePrimary,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
 
@@ -378,45 +472,39 @@ fun ClassworkTabContent(
                                         text = assignment.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = if (assignment.dueDate != null)
-                                                "Due ${dateFormatter.format(Date(assignment.dueDate))} • ${assignment.maxPoints.toInt()} pts"
-                                            else
-                                                "No due date • ${assignment.maxPoints.toInt()} pts",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (assignment.dueDate != null)
+                                            "Due ${dateFormatter.format(Date(assignment.dueDate))} • ${assignment.maxPoints.toInt()} pts"
+                                        else
+                                            "No due date • ${assignment.maxPoints.toInt()} pts",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
 
-                            // Status Chip
-                            val statusColor = when (assignment.submissionStatus) {
-                                "TURNED_IN" -> StatusTurnedIn
-                                "GRADED" -> StatusGraded
-                                "MISSING" -> Color(0xFFD93025)
-                                else -> StatusAssigned
+                            val (statusColor, statusBg, statusLabel) = when (assignment.submissionStatus) {
+                                "TURNED_IN" -> Triple(StatusTurnedIn, StatusTurnedInContainer, "Turned in")
+                                "GRADED" -> Triple(StatusGraded, StatusGradedContainer, "Graded")
+                                "MISSING" -> Triple(StatusMissing, StatusMissingContainer, "Missing")
+                                else -> Triple(StatusAssigned, StatusAssignedContainer, "Assigned")
                             }
 
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = statusColor.copy(alpha = 0.12f),
+                                color = statusBg,
                                 modifier = Modifier.padding(start = 8.dp)
                             ) {
                                 Text(
-                                    text = when (assignment.submissionStatus) {
-                                        "TURNED_IN" -> "Turned in"
-                                        "GRADED" -> "Graded"
-                                        "MISSING" -> "Missing"
-                                        else -> "Assigned"
-                                    },
+                                    text = statusLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = statusColor,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -448,23 +536,26 @@ fun MaterialsTabContent(
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(materials, key = { it.id }) { material ->
                 Card(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenMaterial(material) }
+                        .clip(RoundedCornerShape(16.dp))
+                        .animateItem()
+                        .pressScaleClickable { onOpenMaterial(material) }
                         .testTag("material_item_${material.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(15.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -474,11 +565,9 @@ fun MaterialsTabContent(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (material.fileType == "PDF") Color(0xFFFCE8E6) else Color(0xFFE8F0FE)
-                                    ),
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (material.fileType == "PDF") CoralContainer else SkyContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -487,7 +576,7 @@ fun MaterialsTabContent(
                                     else
                                         Icons.Default.Description,
                                     contentDescription = null,
-                                    tint = if (material.fileType == "PDF") Color(0xFFD93025) else ClassroomPrimary,
+                                    tint = if (material.fileType == "PDF") CoralError else SkySecondary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -496,10 +585,12 @@ fun MaterialsTabContent(
                                 Text(
                                     text = material.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${material.fileType} • ${material.fileSize} • Tap to view offline",
+                                    text = "${material.fileType} • ${material.fileSize} • Tap to view",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -509,7 +600,7 @@ fun MaterialsTabContent(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Cached",
-                            tint = ClassroomPrimary,
+                            tint = MintSagePrimary,
                             modifier = Modifier.size(18.dp)
                         )
                     }

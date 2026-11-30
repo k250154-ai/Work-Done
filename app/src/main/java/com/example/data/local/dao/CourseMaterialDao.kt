@@ -29,4 +29,10 @@ interface CourseMaterialDao {
 
     @Query("UPDATE course_materials SET isCachedLocally = :isCached WHERE courseId = :courseId")
     suspend fun setCourseMaterialsCached(courseId: String, isCached: Boolean)
+
+    @Query("DELETE FROM course_materials WHERE courseId IN (:courseIds)")
+    suspend fun deleteByCourseIds(courseIds: List<String>)
+
+    @Query("DELETE FROM course_materials")
+    suspend fun deleteAllMaterials()
 }

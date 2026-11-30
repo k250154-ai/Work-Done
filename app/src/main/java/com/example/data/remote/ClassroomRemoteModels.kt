@@ -4,6 +4,14 @@ import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
+data class GoogleUserInfo(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "email") val email: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "picture") val picture: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class CoursesResponse(
     @Json(name = "courses") val courses: List<RemoteCourse>? = null,
     @Json(name = "nextPageToken") val nextPageToken: String? = null
@@ -24,6 +32,44 @@ data class RemoteCourse(
 )
 
 @JsonClass(generateAdapter = true)
+data class TeachersResponse(
+    @Json(name = "teachers") val teachers: List<RemoteTeacher>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteTeacher(
+    @Json(name = "courseId") val courseId: String? = null,
+    @Json(name = "userId") val userId: String? = null,
+    @Json(name = "profile") val profile: RemoteUserProfile? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteUserProfile(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "name") val name: RemoteProfileName? = null,
+    @Json(name = "emailAddress") val emailAddress: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteProfileName(
+    @Json(name = "givenName") val givenName: String? = null,
+    @Json(name = "familyName") val familyName: String? = null,
+    @Json(name = "fullName") val fullName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TopicsResponse(
+    @Json(name = "topic") val topics: List<RemoteTopic>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteTopic(
+    @Json(name = "courseId") val courseId: String? = null,
+    @Json(name = "topicId") val topicId: String,
+    @Json(name = "name") val name: String
+)
+
+@JsonClass(generateAdapter = true)
 data class AnnouncementsResponse(
     @Json(name = "announcements") val announcements: List<RemoteAnnouncement>? = null,
     @Json(name = "nextPageToken") val nextPageToken: String? = null
@@ -33,7 +79,8 @@ data class AnnouncementsResponse(
 data class RemoteAnnouncement(
     @Json(name = "id") val id: String,
     @Json(name = "courseId") val courseId: String,
-    @Json(name = "text") val text: String,
+    @Json(name = "text") val text: String? = null,
+    @Json(name = "creatorUserId") val creatorUserId: String? = null,
     @Json(name = "creationTime") val creationTime: String? = null,
     @Json(name = "updateTime") val updateTime: String? = null,
     @Json(name = "alternateLink") val alternateLink: String? = null,
@@ -58,7 +105,30 @@ data class RemoteCourseWork(
     @Json(name = "dueDate") val dueDate: RemoteDate? = null,
     @Json(name = "dueTime") val dueTime: RemoteTimeOfDay? = null,
     @Json(name = "materials") val materials: List<RemoteMaterialWrapper>? = null,
-    @Json(name = "topicId") val topicId: String? = null
+    @Json(name = "topicId") val topicId: String? = null,
+    @Json(name = "creationTime") val creationTime: String? = null,
+    @Json(name = "updateTime") val updateTime: String? = null,
+    @Json(name = "alternateLink") val alternateLink: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CourseWorkMaterialsResponse(
+    @Json(name = "courseWorkMaterial") val courseWorkMaterials: List<RemoteCourseWorkMaterial>? = null,
+    @Json(name = "nextPageToken") val nextPageToken: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteCourseWorkMaterial(
+    @Json(name = "id") val id: String,
+    @Json(name = "courseId") val courseId: String,
+    @Json(name = "title") val title: String,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "state") val state: String? = null,
+    @Json(name = "materials") val materials: List<RemoteMaterialWrapper>? = null,
+    @Json(name = "topicId") val topicId: String? = null,
+    @Json(name = "creationTime") val creationTime: String? = null,
+    @Json(name = "updateTime") val updateTime: String? = null,
+    @Json(name = "alternateLink") val alternateLink: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -129,5 +199,17 @@ data class RemoteStudentSubmission(
     @Json(name = "state") val state: String? = null,
     @Json(name = "draftGrade") val draftGrade: Double? = null,
     @Json(name = "assignedGrade") val assignedGrade: Double? = null,
-    @Json(name = "alternateLink") val alternateLink: String? = null
+    @Json(name = "alternateLink") val alternateLink: String? = null,
+    @Json(name = "assignmentSubmission") val assignmentSubmission: RemoteAssignmentSubmission? = null,
+    @Json(name = "shortAnswerSubmission") val shortAnswerSubmission: RemoteShortAnswerSubmission? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteAssignmentSubmission(
+    @Json(name = "attachments") val attachments: List<RemoteMaterialWrapper>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteShortAnswerSubmission(
+    @Json(name = "answer") val answer: String? = null
 )

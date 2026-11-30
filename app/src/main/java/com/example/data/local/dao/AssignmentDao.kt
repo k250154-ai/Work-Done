@@ -32,4 +32,10 @@ interface AssignmentDao {
 
     @Query("UPDATE assignments SET isSavedOffline = :isSaved WHERE id = :id")
     suspend fun setAssignmentSavedOffline(id: String, isSaved: Boolean)
+
+    @Query("DELETE FROM assignments WHERE courseId IN (:courseIds)")
+    suspend fun deleteByCourseIds(courseIds: List<String>)
+
+    @Query("DELETE FROM assignments")
+    suspend fun deleteAllAssignments()
 }

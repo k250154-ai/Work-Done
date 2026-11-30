@@ -2,64 +2,71 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Google Classroom Iconic & Modern Material 3 Colors
-val ClassroomPrimary = Color(0xFF137333)       // Google Classroom Forest Green
-val ClassroomOnPrimary = Color(0xFFFFFFFF)
-val ClassroomPrimaryContainer = Color(0xFFD4E7D5)
-val ClassroomOnPrimaryContainer = Color(0xFF04210B)
+// Flagship Dark Obsidian + Luminous Sage-Mint Palette (evolved from #9CB687)
+val ObsidianBackground = Color(0xFF0B0E11)
+val ObsidianSurface = Color(0xFF13181E)
+val ObsidianSurfaceElevated = Color(0xFF1A212A)
+val ObsidianSurfaceVariant = Color(0xFF212A35)
+val ObsidianBorder = Color(0xFF2A3442)
+val ObsidianBorderSubtle = Color(0xFF1E2630)
 
-val ClassroomSecondary = Color(0xFF1A73E8)     // Scholastic Blue
-val ClassroomOnSecondary = Color(0xFFFFFFFF)
-val ClassroomSecondaryContainer = Color(0xFFD3E3FD)
-val ClassroomOnSecondaryContainer = Color(0xFF041E49)
+val TextPrimaryDark = Color(0xFFF0F4F8)
+val TextSecondaryDark = Color(0xFF9AA8B8)
+val TextMutedDark = Color(0xFF6B7888)
 
-val ClassroomTertiary = Color(0xFFE37400)      // Amber Orange / Deadline accent
-val ClassroomOnTertiary = Color(0xFFFFFFFF)
-val ClassroomTertiaryContainer = Color(0xFFFFECC4)
-val ClassroomOnTertiaryContainer = Color(0xFF2C1500)
+// Primary: Luminous Sage-Mint (dark-mode evolution of #9CB687)
+val MintSagePrimary = Color(0xFF7CD49A)
+val MintSageOnPrimary = Color(0xFF062914)
+val MintSageContainer = Color(0xFF153823)
+val MintSageOnContainer = Color(0xFFB7F5CB)
 
-val ClassroomBackground = Color(0xFFF8FAF8)
-val ClassroomOnBackground = Color(0xFF191C19)
-val ClassroomSurface = Color(0xFFFFFFFF)
-val ClassroomOnSurface = Color(0xFF191C19)
-val ClassroomSurfaceVariant = Color(0xFFE8ECE7)
-val ClassroomOnSurfaceVariant = Color(0xFF424940)
-val ClassroomOutline = Color(0xFF72796F)
-val ClassroomOutlineVariant = Color(0xFFC2C8BF)
+// Secondary: Crisp Electric Sky
+val SkySecondary = Color(0xFF7EB6FF)
+val SkyOnSecondary = Color(0xFF07254D)
+val SkyContainer = Color(0xFF152E4F)
+val SkyOnContainer = Color(0xFFD2E5FF)
 
-// Dark Theme Colors
-val ClassroomPrimaryDark = Color(0xFF81C995)
-val ClassroomOnPrimaryDark = Color(0xFF003914)
-val ClassroomPrimaryContainerDark = Color(0xFF005321)
-val ClassroomOnPrimaryContainerDark = Color(0xFFA6F5B4)
+// Tertiary: Warm Amber Glow
+val AmberTertiary = Color(0xFFFFB469)
+val AmberOnTertiary = Color(0xFF3E2000)
+val AmberContainer = Color(0xFF3B240C)
+val AmberOnContainer = Color(0xFFFFDDBE)
 
-val ClassroomSecondaryDark = Color(0xFFA8C7FA)
-val ClassroomOnSecondaryDark = Color(0xFF062E6F)
-val ClassroomSecondaryContainerDark = Color(0xFF0842A0)
-val ClassroomOnSecondaryContainerDark = Color(0xFFD3E3FD)
+// Error / Missing: Soft Coral
+val CoralError = Color(0xFFFF7B72)
+val CoralOnError = Color(0xFF470C0A)
+val CoralContainer = Color(0xFF3F1618)
+val CoralOnContainer = Color(0xFFFFD2CE)
 
-val ClassroomTertiaryDark = Color(0xFFFFB77D)
-val ClassroomOnTertiaryDark = Color(0xFF4C2700)
-val ClassroomTertiaryContainerDark = Color(0xFF6C3A00)
-val ClassroomOnTertiaryContainerDark = Color(0xFFFFDCC2)
+// Semantic Status Accents (Dark-Mode Tuned)
+val StatusAssigned = Color(0xFF7EB6FF)
+val StatusAssignedContainer = Color(0xFF152E4F)
 
-val ClassroomBackgroundDark = Color(0xFF111411)
-val ClassroomOnBackgroundDark = Color(0xFFE1E3DF)
-val ClassroomSurfaceDark = Color(0xFF191C19)
-val ClassroomOnSurfaceDark = Color(0xFFE1E3DF)
-val ClassroomSurfaceVariantDark = Color(0xFF424940)
-val ClassroomOnSurfaceVariantDark = Color(0xFFC2C8BF)
+val StatusTurnedIn = Color(0xFF7CD49A)
+val StatusTurnedInContainer = Color(0xFF153823)
 
-// Status & Badge Colors
-val StatusAssigned = Color(0xFF1A73E8)
-val StatusTurnedIn = Color(0xFF188038)
-val StatusMissing = Color(0xFFD93025)
-val StatusGraded = Color(0xFF7B1FA2)
-val StatusQueuedOffline = Color(0xFFF29900)
+val StatusMissing = Color(0xFFFF7B72)
+val StatusMissingContainer = Color(0xFF3F1618)
 
-// Course Card Banner Gradients
-val BannerGradientMath = listOf(Color(0xFF137333), Color(0xFF1E8E3E))
-val BannerGradientScience = listOf(Color(0xFF1A73E8), Color(0xFF4285F4))
-val BannerGradientLiterature = listOf(Color(0xFFE37400), Color(0xFFF29900))
-val BannerGradientHistory = listOf(Color(0xFF8430CE), Color(0xFFA142F4))
-val BannerGradientArt = listOf(Color(0xFFC5221F), Color(0xFFEA4335))
+val StatusGraded = Color(0xFFC89EFF)
+val StatusGradedContainer = Color(0xFF2B1945)
+
+val StatusQueuedOffline = Color(0xFFFFB469)
+val StatusQueuedContainer = Color(0xFF3B240C)
+
+// Backward-compatible semantic aliases pointing to dark-mode friendly colors
+val ClassroomPrimary = MintSagePrimary
+val ClassroomSecondary = SkySecondary
+val ClassroomTertiary = AmberTertiary
+
+// Moody Course Card Banner Gradients
+val BannerGradientMath = listOf(Color(0xFF133A27), Color(0xFF1E5F3E))
+val BannerGradientScience = listOf(Color(0xFF132D58), Color(0xFF1E4D99))
+val BannerGradientLiterature = listOf(Color(0xFF4D240B), Color(0xFF833F14))
+val BannerGradientHistory = listOf(Color(0xFF31184F), Color(0xFF562B8A))
+val BannerGradientArt = listOf(Color(0xFF4E161E), Color(0xFF862432))
+
+// Fallback Light Palette (retained for system compatibility)
+val ClassroomPrimaryLight = Color(0xFF137333)
+val ClassroomBackgroundLight = Color(0xFFF6F8F6)
+val ClassroomSurfaceLight = Color(0xFFFFFFFF)

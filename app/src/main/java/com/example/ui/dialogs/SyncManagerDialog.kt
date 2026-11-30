@@ -1,5 +1,6 @@
 package com.example.ui.dialogs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,12 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,14 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.entities.SyncQueueEntity
-import com.example.ui.theme.ClassroomPrimary
-import com.example.ui.theme.ClassroomTertiary
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberTertiary
+import com.example.ui.theme.MintSageContainer
+import com.example.ui.theme.MintSageOnPrimary
+import com.example.ui.theme.MintSagePrimary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,17 +63,20 @@ fun SyncManagerDialog(
 
     val timeFormatter = SimpleDateFormat("h:mm a", Locale.getDefault())
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.92f)
                 .clip(RoundedCornerShape(24.dp))
                 .testTag("sync_manager_dialog"),
             color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             tonalElevation = 8.dp
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -81,12 +86,12 @@ fun SyncManagerDialog(
                         Icon(
                             imageVector = Icons.Default.Sync,
                             contentDescription = null,
-                            tint = ClassroomPrimary,
-                            modifier = Modifier.size(26.dp)
+                            tint = MintSagePrimary,
+                            modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Sync & Offline Status",
+                            text = "Sync & Offline Queue",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -98,10 +103,13 @@ fun SyncManagerDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Connectivity status banner
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isOnline) Color(0xFFE6F4EA) else Color(0xFFFEF7E0),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isOnline) MintSageContainer else AmberContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        (if (isOnline) MintSagePrimary else AmberTertiary).copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -110,9 +118,9 @@ fun SyncManagerDialog(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(12.dp)
+                                .size(10.dp)
                                 .clip(CircleShape)
-                                .background(if (isOnline) ClassroomPrimary else ClassroomTertiary)
+                                .background(if (isOnline) MintSagePrimary else AmberTertiary)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
@@ -120,11 +128,11 @@ fun SyncManagerDialog(
                                 text = if (isOnline) "Connected to Google Classroom" else "Working Offline",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isOnline) ClassroomPrimary else ClassroomTertiary
+                                color = if (isOnline) MintSagePrimary else AmberTertiary
                             )
                             Text(
                                 text = if (isOnline)
-                                    "Changes will sync instantly to Google Classroom"
+                                    "Changes sync automatically with your Classroom account"
                                 else
                                     "Submissions and notes are safely queued locally",
                                 style = MaterialTheme.typography.bodySmall,
@@ -136,7 +144,6 @@ fun SyncManagerDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Queue Section
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -152,24 +159,25 @@ fun SyncManagerDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = ClassroomPrimary
+                                color = MintSagePrimary
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Syncing...",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ClassroomPrimary
+                                color = MintSagePrimary
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 if (syncQueue.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -179,12 +187,12 @@ fun SyncManagerDialog(
                             Icon(
                                 imageVector = Icons.Default.CloudDone,
                                 contentDescription = null,
-                                tint = ClassroomPrimary,
-                                modifier = Modifier.size(24.dp)
+                                tint = MintSagePrimary,
+                                modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Everything is up to date! No pending submissions.",
+                                text = "Everything is up to date. No pending uploads.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -194,15 +202,15 @@ fun SyncManagerDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
+                            .height(180.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(syncQueue) { item ->
+                        items(syncQueue, key = { it.id }) { item ->
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -216,7 +224,7 @@ fun SyncManagerDialog(
                                         Icon(
                                             imageVector = Icons.Default.CloudQueue,
                                             contentDescription = null,
-                                            tint = ClassroomTertiary,
+                                            tint = AmberTertiary,
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -236,7 +244,7 @@ fun SyncManagerDialog(
                                     Text(
                                         text = item.status,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (item.status == "COMPLETED") ClassroomPrimary else ClassroomTertiary,
+                                        color = if (item.status == "COMPLETED") MintSagePrimary else AmberTertiary,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -247,14 +255,14 @@ fun SyncManagerDialog(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // Bottom sync actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Text("Close")
                     }
@@ -262,7 +270,10 @@ fun SyncManagerDialog(
                     Button(
                         onClick = onManualSync,
                         enabled = isOnline && !isSyncing,
-                        colors = ButtonDefaults.buttonColors(containerColor = ClassroomPrimary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MintSagePrimary,
+                            contentColor = MintSageOnPrimary
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("dialog_sync_now_button")
                     ) {
@@ -272,7 +283,7 @@ fun SyncManagerDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isSyncing) "Syncing..." else "Sync Now")
+                        Text(if (isSyncing) "Syncing..." else "Sync Now", fontWeight = FontWeight.Bold)
                     }
                 }
             }
