@@ -14,10 +14,23 @@ Minimal, high-performance web console and universal **MCP + OpenAPI** server for
   - **Singleflight request coalescing** prevents duplicate upstream Google API calls.
   - **Bounded concurrency pool** (`4x`) for multi-course `todo` and `search` scans.
   - **Gzip compression** and optional **`compact=true`** mode to minimize AI token usage.
-- **Three Agent Integration Modes**:
+- **Three Agent Integration Modes + OpenAI Skills Bundle**:
   1. **Remote Streamable HTTP MCP** (`/mcp` or `/mcp/<BOT_OR_MCP_SECRET>`)
   2. **Local `stdio` MCP** (`node stdio.js`)
   3. **OpenAPI 3.1 REST Plugin** (`/openapi.json` & `/.well-known/ai-plugin.json`)
+  4. **OpenAI Codex Plugin + Skills** (`openai-plugin/` with `.codex-plugin/plugin.json`, `.mcp.json`, and `skills/*/SKILL.md`)
+
+## Supported MCP Tools (9 Read-Only Tools)
+
+- `list_courses` — List courses grouped by normalized semester labels (`Spring 2026`, etc.)
+- `get_course_content` — Fetch topics, coursework (with submission/grade), materials, and announcements by `courseId` or fuzzy `course_query`
+- `get_todo_and_deadlines` — Categorize `pending`, `assigned`, `missing`, or `done` work across all courses or one class
+- `search_classroom` — Search coursework, materials, and announcements by keyword, `courseId` / `course_query`, `kind`, and `only_with_files`
+- `list_course_files` — List all attached Drive files, PDFs, slides, images, code files, and links in a class
+- `read_file` — Read Docs, Slides, Sheets, Drawings, Drive shortcuts, PDFs, `.docx`, `.pptx`, `.xlsx`, code/text files, and images (`png`/`jpeg`/`webp`/`gif`/`svg`)
+- `batch_read_files` — Read up to 5 Drive files (text + native images) in parallel
+- `get_recent_announcements` — Aggregate newest-first announcements across courses or one class
+- `get_grades_summary` — Summarize returned/graded work, earned points, and percentages per course
 
 ## Quick Start (Local / Node Server)
 

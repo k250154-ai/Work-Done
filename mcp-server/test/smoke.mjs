@@ -129,6 +129,23 @@ globalThis.fetch = async (url, init) => {
       ],
     });
   }
+  if (u.includes('/courses/1/announcements')) {
+    return json({
+      announcements: [
+        {
+          id: 'AN1',
+          text: 'Midterm review slides and whiteboard photo attached!',
+          creationTime: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+          alternateLink: 'https://classroom.google.com/c/1/p/AN1',
+          materials: [
+            { driveFile: { driveFile: { id: 'IMG1', title: 'board.png', alternateLink: 'http://img' } } },
+            { driveFile: { driveFile: { id: 'DRW1', title: 'diagram', alternateLink: 'http://drw' } } },
+            { driveFile: { driveFile: { id: 'SH1', title: 'solution.py', alternateLink: 'http://py' } } },
+          ],
+        },
+      ],
+    });
+  }
   if (u.includes('/courses/1/topics')) {
     return json({ error: { message: 'topics disabled' } }, 403);
   }
@@ -150,6 +167,32 @@ globalThis.fetch = async (url, init) => {
       name: 'grading.xlsx',
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
+  }
+  if (u.includes('/drive/v3/files/IMG1?alt=media')) {
+    return new Response(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  if (u.includes('/drive/v3/files/IMG1')) {
+    return json({ id: 'IMG1', name: 'board.png', mimeType: 'image/png', size: '8' });
+  }
+  if (u.includes('/drive/v3/files/DRW1/export')) {
+    return new Response(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  if (u.includes('/drive/v3/files/DRW1')) {
+    return json({ id: 'DRW1', name: 'diagram', mimeType: 'application/vnd.google-apps.drawing' });
+  }
+  if (u.includes('/drive/v3/files/SH1')) {
+    return json({
+      id: 'SH1',
+      name: 'solution.py',
+      mimeType: 'application/vnd.google-apps.shortcut',
+      shortcutDetails: { targetId: 'PY1', targetMimeType: 'application/octet-stream' },
+    });
+  }
+  if (u.includes('/drive/v3/files/PY1?alt=media')) {
+    return new Response('def solve():\n    return 42\n');
+  }
+  if (u.includes('/drive/v3/files/PY1')) {
+    return json({ id: 'PY1', name: 'solution.py', mimeType: 'application/octet-stream' });
   }
   if (u.includes('/drive/v3/files/F1/export')) return new Response('Course Outline: Week 1 ...');
   if (u.includes('/drive/v3/files/F1')) {
@@ -192,10 +235,15 @@ try {
   const health = await (await realFetch(`${origin}/api/health`)).json();
   assert.equal(health.ok, true);
   assert.equal(health.googleConfigured, true);
+  assert.equal(health.toolsCount, 9);
   const openapi = await (await realFetch(`${origin}/openapi.json`)).json();
   assert.equal(openapi.openapi, '3.1.0');
   assert.equal(openapi.servers[0].url, origin);
   assert.ok(openapi.paths['/api/courses']);
+  assert.ok(openapi.paths['/api/files']);
+  assert.ok(openapi.paths['/api/files/batch']);
+  assert.ok(openapi.paths['/api/announcements']);
+  assert.ok(openapi.paths['/api/grades']);
   const manifest = await (await realFetch(`${origin}/.well-known/ai-plugin.json`)).json();
   assert.equal(manifest.api.url, `${origin}/openapi.json`);
 
@@ -282,7 +330,7 @@ try {
   assert.deepEqual(restTodo.items.map((i) => i.id), ['B1']);
 
   const restSearch = await (
-    await realFetch(`${origin}/api/search?query=AVL&compact=true`, {
+    await realFetch(`${origin}/api/search?query=AVL&course_query=DS&compact=true`, {
       headers: { authorization: `Bearer ${chatgptToken}` },
     })
   ).json();
@@ -290,12 +338,51 @@ try {
   assert.equal(restSearch.matches[0].id, 'A1');
   assert.equal(restSearch.matches[0].alternateLink, undefined); // compact strips links
 
-  // 5. MCP Streamable HTTP via /mcp/<botToken> path + all 5 tools, resource, prompts
+  const restCourseByQuery = await (
+    await realFetch(`${origin}/api/course?course_query=DS`, {
+      headers: { authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json();
+  assert.equal(restCourseByQuery.courseId, '1');
+
+  const restFiles = await (
+    await realFetch(`${origin}/api/files?course_query=DS&file_type=image`, {
+      headers: { authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json();
+  assert.deepEqual(restFiles.files.map((f) => f.fileId), ['IMG1']);
+
+  const restBatch = await (
+    await realFetch(`${origin}/api/files/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${chatgptToken}` },
+      body: JSON.stringify({ fileIds: ['F1', 'SH1'] }),
+    })
+  ).json();
+  assert.equal(restBatch.count, 2);
+  assert.match(restBatch.files[1].text, /def solve\(\):/);
+
+  const restAnn = await (
+    await realFetch(`${origin}/api/announcements?course_query=DS&days_back=7`, {
+      headers: { authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json();
+  assert.equal(restAnn.count, 1);
+
+  const restGrades = await (
+    await realFetch(`${origin}/api/grades?course_query=DS`, {
+      headers: { authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json();
+  assert.equal(restGrades.overallEarnedPoints, 95);
+  assert.equal(restGrades.overallPercentage, 95);
+
+  // 5. MCP Streamable HTTP via /mcp/<botToken> path + all 9 tools, resource, prompts
   const client = new Client({ name: 'ChatGPT-Smoke', version: '1.2.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${mcpBase}/${chatgptToken}`)));
 
   const listedTools = (await client.listTools()).tools;
-  assert.equal(listedTools.length, 5);
+  assert.equal(listedTools.length, 9);
   assert.ok(listedTools.every((t) => t.annotations?.readOnlyHint === true));
 
   const lc = await client.callTool({ name: 'list_courses', arguments: { query: 'data' } });
@@ -303,8 +390,9 @@ try {
   assert.deepEqual(courses.map((c) => c.name), ['Data Structures - Spring 2026']);
   assert.equal(courses[0].semester, 'Spring 2026');
 
-  const cc = await client.callTool({ name: 'get_course_content', arguments: { courseId: '1' } });
+  const cc = await client.callTool({ name: 'get_course_content', arguments: { course_query: 'Data Structures' } });
   const content = JSON.parse(cc.content[0].text);
+  assert.equal(content.courseId, '1');
   assert.equal(content.courseWorkMaterials[0].materials[0].fileId, 'F1');
   assert.equal(content.courseWork[1].submissionState, 'TURNED_IN');
   assert.equal(content.courseWork[1].assignedGrade, 95);
@@ -317,9 +405,21 @@ try {
   assert.deepEqual(todo.items.map((i) => i.id), ['B1', 'A1']);
 
   const searched = JSON.parse(
-    (await client.callTool({ name: 'search_classroom', arguments: { query: 'grading' } })).content[0].text
+    (
+      await client.callTool({
+        name: 'search_classroom',
+        arguments: { query: 'grading', course_query: 'DS', kind: 'material', only_with_files: true },
+      })
+    ).content[0].text
   );
+  assert.equal(searched.count, 1);
   assert.equal(searched.matches[0].kind, 'material');
+
+  const listedFiles = JSON.parse(
+    (await client.callTool({ name: 'list_course_files', arguments: { course_query: 'DS' } })).content[0].text
+  );
+  assert.ok(listedFiles.files.some((f) => f.fileId === 'IMG1' && f.fileType === 'image'));
+  assert.ok(listedFiles.files.some((f) => f.fileId === 'SH1' && f.fileType === 'code'));
 
   const rf = await client.callTool({ name: 'read_file', arguments: { fileId: 'F1' } });
   assert.match(rf.content[0].text, /Course Outline: Week 1/);
@@ -329,6 +429,34 @@ try {
 
   const xf = await client.callTool({ name: 'read_file', arguments: { fileId: 'X1' } });
   assert.match(xf.content[0].text, /Topic\tWeight/);
+
+  const imgf = await client.callTool({ name: 'read_file', arguments: { fileId: 'IMG1' } });
+  assert.equal(imgf.content[1].type, 'image');
+  assert.equal(imgf.content[1].mimeType, 'image/png');
+
+  const drwf = await client.callTool({ name: 'read_file', arguments: { fileId: 'DRW1' } });
+  assert.equal(drwf.content[1].type, 'image');
+  assert.equal(drwf.content[1].mimeType, 'image/png');
+
+  const shf = await client.callTool({ name: 'read_file', arguments: { fileId: 'SH1' } });
+  assert.match(shf.content[0].text, /return 42/);
+
+  const bf = await client.callTool({
+    name: 'batch_read_files',
+    arguments: { fileIds: ['F1', 'IMG1', 'SH1'] },
+  });
+  assert.ok(bf.content.some((c) => c.type === 'text' && c.text.includes('Course Outline')));
+  assert.ok(bf.content.some((c) => c.type === 'image' && c.mimeType === 'image/png'));
+
+  const ann = JSON.parse(
+    (await client.callTool({ name: 'get_recent_announcements', arguments: { course_query: 'DS' } })).content[0].text
+  );
+  assert.equal(ann.count, 1);
+
+  const grades = JSON.parse(
+    (await client.callTool({ name: 'get_grades_summary', arguments: { course_query: 'DS' } })).content[0].text
+  );
+  assert.equal(grades.overallEarnedPoints, 95);
 
   const resources = await client.listResources();
   assert.equal(resources.resources[0].uri, 'classroom://courses');
@@ -344,7 +472,7 @@ try {
   const statsRes = await (
     await realFetch(`${origin}/api/admin/stats?window=24h`, { headers: { cookie: adminCookie } })
   ).json();
-  assert.ok(statsRes.summary.totalRequests >= 10);
+  assert.ok(statsRes.summary.totalRequests >= 15);
   assert.ok(statsRes.summary.cacheHitRatePct > 0);
   assert.ok(statsRes.byBot.some((b) => b.botName === 'ChatGPT MCP'));
   assert.ok(statsRes.cache.entries >= 3);
@@ -384,7 +512,7 @@ try {
     cwd: process.cwd(),
   });
   await stdioClient.connect(stdioTransport);
-  assert.equal((await stdioClient.listTools()).tools.length, 5);
+  assert.equal((await stdioClient.listTools()).tools.length, 9);
   assert.equal((await stdioClient.listPrompts()).prompts.length, 3);
   await stdioClient.close();
 

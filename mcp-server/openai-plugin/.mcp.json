@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "classsync-classroom": {
+      "type": "http",
+      "url": "https://croom-mcp.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CLASSSYNC_BOT_KEY}"
+      }
+    }
+  }
+}

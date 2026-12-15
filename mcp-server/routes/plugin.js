@@ -1,12 +1,23 @@
 import { runWithCacheTrace, summarizeTrace } from '../lib/cache.js';
 import {
+  batchReadFilesData,
   getCourseContentData,
+  getGradesSummaryData,
+  getRecentAnnouncementsData,
   getTodoAndDeadlinesData,
+  listCourseFilesData,
   listCoursesData,
   readFileData,
   searchClassroomData,
 } from '../lib/classroom.js';
-import { applyCors, authenticateBot, inferOrigin, sendJson, sendJsonCompressed } from '../lib/http.js';
+import {
+  applyCors,
+  authenticateBot,
+  inferOrigin,
+  readJsonBody,
+  sendJson,
+  sendJsonCompressed,
+} from '../lib/http.js';
 import { store } from '../lib/store.js';
 
 function buildOpenApiSpec(origin) {
@@ -16,7 +27,7 @@ function buildOpenApiSpec(origin) {
       title: 'ClassSync Google Classroom & Drive Plugin',
       version: '1.2.0',
       description:
-        'High-performance read-only AI agent plugin and REST API for listing Google Classroom courses (grouped by semester), reading assignments, deadlines, submission states, announcements, searching course content, and extracting Google Drive attachments (Docs, Sheets, Slides, PDF, DOCX, PPTX, XLSX, text, and images).',
+        'High-performance read-only AI agent plugin and REST API for listing Google Classroom courses (grouped by semester), reading assignments, deadlines, grades, announcements, searching within specific classes, and extracting Google Drive attachments (Docs, Sheets, Slides, Drawings, shortcuts, PDF, DOCX, PPTX, XLSX, code/text, and images).',
     },
     servers: [{ url: origin }],
     security: [{ BearerAuth: [] }, { ApiKeyHeader: [] }, { ApiKeyQuery: [] }],
@@ -70,6 +81,46 @@ function buildOpenApiSpec(origin) {
           },
         },
       },
+      '/api/course': {
+        get: {
+          operationId: 'getCourseContentByQuery',
+          summary: 'Get topics, coursework, materials, and announcements by courseId or fuzzy course_query',
+          parameters: [
+            {
+              name: 'courseId',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Course ID from listCourses',
+            },
+            {
+              name: 'course_query',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Fuzzy class name or abbreviation (e.g. "Data Structures", "DS")',
+            },
+            {
+              name: 'include_archived',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+            },
+            {
+              name: 'compact',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+            },
+          ],
+          responses: {
+            200: {
+              description: 'Detailed course content and attachment fileIds',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
       '/api/courses/{courseId}': {
         get: {
           operationId: 'getCourseContent',
@@ -101,7 +152,7 @@ function buildOpenApiSpec(origin) {
       '/api/todo': {
         get: {
           operationId: 'getTodoAndDeadlines',
-          summary: 'Get upcoming, assigned, missing/overdue, or completed assignments across courses',
+          summary: 'Get upcoming, assigned, missing/overdue, or completed assignments across courses or one class',
           parameters: [
             {
               name: 'status',
@@ -125,6 +176,13 @@ function buildOpenApiSpec(origin) {
               description: 'Optional course ID filter',
             },
             {
+              name: 'course_query',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Optional fuzzy class name/abbreviation filter',
+            },
+            {
               name: 'compact',
               in: 'query',
               required: false,
@@ -143,7 +201,7 @@ function buildOpenApiSpec(origin) {
       '/api/search': {
         get: {
           operationId: 'searchClassroom',
-          summary: 'Search coursework, materials, and announcements by keyword',
+          summary: 'Search coursework, materials, and announcements by keyword, optionally scoped to a specific class',
           parameters: [
             {
               name: 'query',
@@ -160,6 +218,27 @@ function buildOpenApiSpec(origin) {
               description: 'Optional course ID scope',
             },
             {
+              name: 'course_query',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Optional fuzzy class name/abbreviation scope (e.g. "Data Structures", "DS")',
+            },
+            {
+              name: 'kind',
+              in: 'query',
+              required: false,
+              schema: { type: 'string', enum: ['all', 'courseWork', 'material', 'announcement'], default: 'all' },
+              description: 'Filter item kind',
+            },
+            {
+              name: 'only_with_files',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+              description: 'Set true to return only matches that have attachments',
+            },
+            {
               name: 'compact',
               in: 'query',
               required: false,
@@ -170,6 +249,95 @@ function buildOpenApiSpec(origin) {
           responses: {
             200: {
               description: 'Matched items with snippets and attachment fileIds',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
+      '/api/files': {
+        get: {
+          operationId: 'listCourseFiles',
+          summary: 'List all attached Drive files, images, PDFs, slides, code files, and links inside a class',
+          parameters: [
+            {
+              name: 'courseId',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Google Classroom course ID',
+            },
+            {
+              name: 'course_query',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Fuzzy class name or abbreviation',
+            },
+            {
+              name: 'kind',
+              in: 'query',
+              required: false,
+              schema: { type: 'string', enum: ['all', 'courseWork', 'material', 'announcement'], default: 'all' },
+            },
+            {
+              name: 'file_type',
+              in: 'query',
+              required: false,
+              schema: {
+                type: 'string',
+                enum: ['all', 'driveFile', 'image', 'pdf', 'doc', 'slides', 'sheet', 'code', 'youtube', 'link', 'form'],
+                default: 'all',
+              },
+            },
+            {
+              name: 'query',
+              in: 'query',
+              required: false,
+              schema: { type: 'string' },
+              description: 'Optional filename/title keyword filter',
+            },
+            {
+              name: 'compact',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+            },
+          ],
+          responses: {
+            200: {
+              description: 'Flattened list of files/attachments with fileIds',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
+      '/api/files/batch': {
+        post: {
+          operationId: 'batchReadFiles',
+          summary: 'Read up to 5 Google Drive files in parallel by fileIds',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['fileIds'],
+                  properties: {
+                    fileIds: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      minItems: 1,
+                      maxItems: 5,
+                    },
+                    max_chars_each: { type: 'integer', default: 20000 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: 'Extracted file texts and/or image payloads',
               content: { 'application/json': { schema: { type: 'object' } } },
             },
           },
@@ -203,6 +371,43 @@ function buildOpenApiSpec(origin) {
           },
         },
       },
+      '/api/announcements': {
+        get: {
+          operationId: 'getRecentAnnouncements',
+          summary: 'Fetch recent instructor announcements across courses or a specific class',
+          parameters: [
+            { name: 'courseId', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'course_query', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'days_back', in: 'query', required: false, schema: { type: 'number', default: 14 } },
+            { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 25 } },
+            { name: 'compact', in: 'query', required: false, schema: { type: 'boolean' } },
+          ],
+          responses: {
+            200: {
+              description: 'Announcements newest-first with attachment fileIds',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
+      '/api/grades': {
+        get: {
+          operationId: 'getGradesSummary',
+          summary: 'Summarize returned/graded assignments across courses or a specific class',
+          parameters: [
+            { name: 'courseId', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'course_query', in: 'query', required: false, schema: { type: 'string' } },
+            { name: 'include_archived', in: 'query', required: false, schema: { type: 'boolean' } },
+            { name: 'compact', in: 'query', required: false, schema: { type: 'boolean' } },
+          ],
+          responses: {
+            200: {
+              description: 'Per-course and overall grade summary',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
     },
   };
 }
@@ -213,9 +418,9 @@ function buildAiPluginManifest(origin) {
     name_for_human: 'ClassSync Classroom',
     name_for_model: 'classsync_classroom',
     description_for_human:
-      'Access your Google Classroom courses, deadlines, announcements, and attached Drive files.',
+      'Access your Google Classroom courses, deadlines, grades, announcements, class files, and Drive attachments.',
     description_for_model:
-      'Read-only plugin for listing Google Classroom courses (with semester labels), reading course materials, assignments, submission statuses, deadlines, searching content, and extracting Google Drive file contents (Docs, Sheets, Slides, PDF, DOCX, PPTX, XLSX, text, images).',
+      'Read-only plugin for listing Google Classroom courses (with semester labels), reading course materials, assignments, submission statuses, grades, deadlines, announcements, searching inside specific classes, listing class files, and extracting Google Drive file contents (Docs, Sheets, Slides, Drawings, shortcuts, PDF, DOCX, PPTX, XLSX, text/code, images).',
     auth: {
       type: 'service_http',
       authorization_type: 'bearer',
@@ -234,21 +439,31 @@ function parseRoute(req) {
   const url = new URL(req.url, 'http://localhost');
   const explicit = req.query?.route || url.searchParams.get('route');
   const path = url.pathname;
+  const method = (req.method || 'GET').toUpperCase();
 
   if (explicit === 'openapi' || path === '/openapi.json') return { kind: 'openapi', url };
   if (explicit === 'ai-plugin' || path === '/.well-known/ai-plugin.json') return { kind: 'ai-plugin', url };
   if (explicit === 'health' || path === '/api/health') return { kind: 'health', url };
 
   if (explicit === 'courses' || path === '/api/courses') return { kind: 'courses', url };
-  if (explicit === 'course' || path.startsWith('/api/courses/')) {
+  if (explicit === 'course' || path === '/api/course' || path.startsWith('/api/courses/')) {
     const courseId =
       req.query?.courseId ||
       url.searchParams.get('courseId') ||
-      decodeURIComponent(path.slice('/api/courses/'.length));
+      (path.startsWith('/api/courses/') ? decodeURIComponent(path.slice('/api/courses/'.length)) : undefined);
     return { kind: 'course', courseId, url };
   }
   if (explicit === 'todo' || path === '/api/todo') return { kind: 'todo', url };
   if (explicit === 'search' || path === '/api/search') return { kind: 'search', url };
+  if (explicit === 'announcements' || path === '/api/announcements') return { kind: 'announcements', url };
+  if (explicit === 'grades' || path === '/api/grades') return { kind: 'grades', url };
+
+  if (explicit === 'files-batch' || (path === '/api/files/batch' && method === 'POST')) {
+    return { kind: 'files-batch', url };
+  }
+  if (explicit === 'files-list' || path === '/api/files') {
+    return { kind: 'files-list', url };
+  }
   if (explicit === 'file' || path.startsWith('/api/files/')) {
     const fileId =
       req.query?.fileId ||
@@ -279,6 +494,7 @@ export default async function handler(req, res) {
       ok: true,
       service: 'classsync-mcp-plugin',
       version: '1.2.0',
+      toolsCount: 9,
       googleConfigured: oauth.connected,
       oauthMode: oauth.mode,
       authConfigured: Boolean(process.env.MCP_SECRET) || bots.length > 0,
@@ -322,39 +538,54 @@ export default async function handler(req, res) {
   const sp = route.url.searchParams;
   const compact = sp.get('compact') === 'true';
   const bypassCache = sp.get('refresh') === 'true';
+  const includeArchived = sp.get('include_archived') === 'true';
+  const courseQuery = sp.get('course_query') || undefined;
 
-  const opName =
-    route.kind === 'courses'
-      ? 'list_courses'
-      : route.kind === 'course'
-        ? 'get_course_content'
-        : route.kind === 'todo'
-          ? 'get_todo_and_deadlines'
-          : route.kind === 'search'
-            ? 'search_classroom'
-            : route.kind === 'file'
-              ? 'read_file'
-              : 'unknown';
+  const opMap = {
+    courses: 'list_courses',
+    course: 'get_course_content',
+    todo: 'get_todo_and_deadlines',
+    search: 'search_classroom',
+    'files-list': 'list_course_files',
+    'files-batch': 'batch_read_files',
+    file: 'read_file',
+    announcements: 'get_recent_announcements',
+    grades: 'get_grades_summary',
+  };
+  const opName = opMap[route.kind] || 'unknown';
 
   const targetSummary =
     route.kind === 'course'
-      ? `course:${route.courseId}`
+      ? route.courseId
+        ? `course:${route.courseId}`
+        : `course~"${courseQuery || ''}"`
       : route.kind === 'file'
         ? `file:${route.fileId}`
-        : route.kind === 'search'
-          ? `q:"${sp.get('query') || ''}"`
-          : route.kind === 'todo'
-            ? sp.get('status') || 'pending'
-            : sp.get('semester') || sp.get('query') || 'active';
+        : route.kind === 'files-batch'
+          ? 'batch_files'
+          : route.kind === 'files-list'
+            ? sp.get('courseId') || courseQuery || 'files'
+            : route.kind === 'search'
+              ? `q:"${sp.get('query') || ''}"`
+              : route.kind === 'todo'
+                ? sp.get('status') || 'pending'
+                : route.kind === 'announcements'
+                  ? courseQuery || sp.get('courseId') || 'recent'
+                  : route.kind === 'grades'
+                    ? courseQuery || sp.get('courseId') || 'all'
+                    : sp.get('semester') || sp.get('query') || 'active';
 
   try {
-    if (route.kind === 'file' && Array.isArray(auth.bot?.scopes) && !auth.bot.scopes.includes('read_files')) {
+    if (
+      (route.kind === 'file' || route.kind === 'files-batch') &&
+      Array.isArray(auth.bot?.scopes) &&
+      !auth.bot.scopes.includes('read_files')
+    ) {
       return sendJson(res, 403, { error: 'forbidden', message: 'Bot key lacks read_files scope.' });
     }
 
     const { result, trace } = await runWithCacheTrace(async () => {
       if (route.kind === 'courses') {
-        const includeArchived = sp.get('include_archived') === 'true';
         const data = await listCoursesData({
           query: sp.get('query') || undefined,
           semester: sp.get('semester') || undefined,
@@ -366,7 +597,13 @@ export default async function handler(req, res) {
       }
 
       if (route.kind === 'course') {
-        return getCourseContentData({ courseId: route.courseId, compact, bypassCache });
+        return getCourseContentData({
+          courseId: route.courseId || undefined,
+          course_query: courseQuery,
+          include_archived: includeArchived,
+          compact,
+          bypassCache,
+        });
       }
 
       if (route.kind === 'todo') {
@@ -376,6 +613,8 @@ export default async function handler(req, res) {
           status: sp.get('status') || 'pending',
           days_ahead: Number.isFinite(days_ahead) ? days_ahead : undefined,
           courseId: sp.get('courseId') || undefined,
+          course_query: courseQuery,
+          include_archived: includeArchived,
           compact,
           bypassCache,
         });
@@ -385,7 +624,33 @@ export default async function handler(req, res) {
         return searchClassroomData({
           query: sp.get('query') || '',
           courseId: sp.get('courseId') || undefined,
+          course_query: courseQuery,
+          kind: sp.get('kind') || 'all',
+          only_with_files: sp.get('only_with_files') === 'true',
+          include_archived: includeArchived,
           compact,
+          bypassCache,
+        });
+      }
+
+      if (route.kind === 'files-list') {
+        return listCourseFilesData({
+          courseId: sp.get('courseId') || undefined,
+          course_query: courseQuery,
+          kind: sp.get('kind') || 'all',
+          file_type: sp.get('file_type') || 'all',
+          query: sp.get('query') || undefined,
+          include_archived: includeArchived,
+          compact,
+          bypassCache,
+        });
+      }
+
+      if (route.kind === 'files-batch') {
+        const body = await readJsonBody(req);
+        return batchReadFilesData({
+          fileIds: body.fileIds,
+          max_chars_each: body.max_chars_each,
           bypassCache,
         });
       }
@@ -396,6 +661,32 @@ export default async function handler(req, res) {
         return readFileData({
           fileId: route.fileId,
           max_chars: Number.isFinite(max_chars) && max_chars > 0 ? max_chars : 60000,
+          bypassCache,
+        });
+      }
+
+      if (route.kind === 'announcements') {
+        const daysRaw = sp.get('days_back');
+        const limitRaw = sp.get('limit');
+        const days_back = daysRaw !== null ? Number(daysRaw) : 14;
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 25;
+        return getRecentAnnouncementsData({
+          courseId: sp.get('courseId') || undefined,
+          course_query: courseQuery,
+          days_back: Number.isFinite(days_back) ? days_back : 14,
+          limit: Number.isFinite(limit) ? limit : 25,
+          include_archived: includeArchived,
+          compact,
+          bypassCache,
+        });
+      }
+
+      if (route.kind === 'grades') {
+        return getGradesSummaryData({
+          courseId: sp.get('courseId') || undefined,
+          course_query: courseQuery,
+          include_archived: includeArchived,
+          compact,
           bypassCache,
         });
       }

@@ -243,98 +243,87 @@ export async function listCoursesData({ query, semester, include_archived, compa
   );
 }
 
-export async function getCourseContentData({ courseId, compact = false, bypassCache = false } = {}) {
-  if (!courseId) throw new Error('courseId is required');
-  const cacheKey = `course:${courseId}`;
+async function resolveTargetCourses({ courseId, course_query, include_archived = false, bypassCache = false } = {}) {
+  if (courseId) {
+    return [{ id: courseId, name: courseId }];
+  }
+  const archivedFlag = Boolean(include_archived);
+  const courses = await listCoursesData({ include_archived: archivedFlag, bypassCache });
+  const list = Array.isArray(courses) ? courses : courses?.courses || [];
+
+  if (!course_query || !String(course_query).trim()) {
+    return list;
+  }
+
+  const terms = String(course_query).toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matchList = (pool) =>
+    pool.filter((c) => {
+      const hay = `${c.name || ''} ${c.section || ''} ${c.semester || ''}`.toLowerCase();
+      const initials = String(c.name || '')
+        .split(/[\s\-_\/:&]+/)
+        .filter((w) => /^[a-z0-9]/i.test(w))
+        .map((w) => w[0].toLowerCase())
+        .join('');
+      return terms.every(
+        (t) => hay.includes(t) || (t.length >= 2 && t.length <= 6 && /^[a-z0-9]+$/.test(t) && initials.includes(t))
+      );
+    });
+
+  let hits = matchList(list);
+  if (hits.length === 0 && !archivedFlag) {
+    const allWithArchived = await listCoursesData({ include_archived: true, bypassCache });
+    const allList = Array.isArray(allWithArchived) ? allWithArchived : allWithArchived?.courses || [];
+    hits = matchList(allList);
+  }
+
+  if (hits.length === 0) {
+    const available = list
+      .slice(0, 15)
+      .map((c) => `${c.name}${c.section ? ` (${c.section})` : ''} [id:${c.id}]`)
+      .join('; ');
+    throw new Error(`No course matched "${course_query}". Available courses: ${available || 'none'}`);
+  }
+  return hits;
+}
+
+async function resolveSingleCourse({ courseId, course_query, include_archived = false, bypassCache = false } = {}) {
+  if (courseId) return { id: courseId, name: null };
+  if (!course_query || !String(course_query).trim()) {
+    throw new Error('Provide either courseId or course_query');
+  }
+  const matches = await resolveTargetCourses({ course_query, include_archived, bypassCache });
+  return matches[0];
+}
+
+export async function getCourseContentData({
+  courseId,
+  course_query,
+  include_archived = false,
+  compact = false,
+  bypassCache = false,
+} = {}) {
+  const target = await resolveSingleCourse({ courseId, course_query, include_archived, bypassCache });
+  const resolvedId = target.id;
+  const cacheKey = `course:${resolvedId}`;
 
   const payload = await classroomCache.getOrFetch(
     cacheKey,
-    async () => {
-      const base = `/courses/${encodeURIComponent(courseId)}`;
-      const results = await Promise.allSettled([
-        listAll(`${base}/topics`, 'topic'),
-        listAll(`${base}/courseWork`, 'courseWork'),
-        listAll(`${base}/courseWorkMaterials`, 'courseWorkMaterial'),
-        listAll(`${base}/announcements`, 'announcements'),
-        listAll(`${base}/courseWork/-/studentSubmissions`, 'studentSubmissions'),
-      ]);
-
-      const [topicsRes, workRes, matsRes, annRes, subsRes] = results;
-      const coreFailures = [topicsRes, workRes, matsRes, annRes].filter((r) => r.status === 'rejected');
-      if (coreFailures.length === 4) {
-        throw coreFailures[0].reason;
-      }
-
-      const topics = topicsRes.status === 'fulfilled' ? topicsRes.value : [];
-      const work = workRes.status === 'fulfilled' ? workRes.value : [];
-      const mats = matsRes.status === 'fulfilled' ? matsRes.value : [];
-      const ann = annRes.status === 'fulfilled' ? annRes.value : [];
-      const subs = subsRes.status === 'fulfilled' ? subsRes.value : [];
-
-      const warnings = [];
-      const names = ['topics', 'courseWork', 'courseWorkMaterials', 'announcements', 'studentSubmissions'];
-      results.forEach((r, idx) => {
-        if (r.status === 'rejected') {
-          warnings.push(`${names[idx]}: ${r.reason?.message || r.reason}`);
-        }
-      });
-
-      const topicMap = Object.fromEntries(topics.map((t) => [t.topicId, t.name]));
-      const subByWorkId = Object.fromEntries(subs.map((s) => [s.courseWorkId, s]));
-
-      const out = {
-        courseId,
-        topics: topics.map((t) => t.name),
-        courseWork: work.map((w) => {
-          const sub = subByWorkId[w.id];
-          return {
-            id: w.id,
-            title: w.title,
-            description: w.description,
-            due: formatDue(w.dueDate, w.dueTime),
-            _dueMs: dueTimestamp(w.dueDate, w.dueTime),
-            topic: topicMap[w.topicId],
-            type: w.workType,
-            maxPoints: w.maxPoints,
-            alternateLink: w.alternateLink,
-            submissionState: sub?.state,
-            late: sub ? Boolean(sub.late) : undefined,
-            assignedGrade: sub?.assignedGrade,
-            materials: normalizeMaterials(w.materials),
-          };
-        }),
-        courseWorkMaterials: mats.map((m) => ({
-          id: m.id,
-          title: m.title,
-          description: m.description,
-          topic: topicMap[m.topicId],
-          created: m.creationTime,
-          alternateLink: m.alternateLink,
-          materials: normalizeMaterials(m.materials),
-        })),
-        announcements: ann.map((a) => ({
-          id: a.id,
-          text: a.text,
-          created: a.creationTime,
-          alternateLink: a.alternateLink,
-          materials: normalizeMaterials(a.materials),
-        })),
-      };
-      if (warnings.length) out.warnings = warnings;
-      return out;
-    },
+    async () => fetchCourseRaw(resolvedId),
     { ttlMs: CACHE_TTL.courseFresh, staleMs: CACHE_TTL.courseStale, bypass: bypassCache }
   );
 
   // Strip internal _dueMs before returning externally
   const clean = {
     ...payload,
+    ...(target.name && target.name !== resolvedId ? { courseName: target.name, semester: target.semester } : {}),
     courseWork: payload.courseWork.map(({ _dueMs, ...rest }) => rest),
   };
 
   if (!compact) return clean;
   return stripEmpty({
     courseId: clean.courseId,
+    courseName: clean.courseName,
+    semester: clean.semester,
     topics: clean.topics,
     courseWork: clean.courseWork.map(({ alternateLink, ...w }) => w),
     courseWorkMaterials: clean.courseWorkMaterials.map(({ alternateLink, ...m }) => m),
@@ -347,12 +336,12 @@ export async function getTodoAndDeadlinesData({
   status = 'pending',
   days_ahead,
   courseId,
+  course_query,
+  include_archived = false,
   compact = false,
   bypassCache = false,
 } = {}) {
-  const courses = courseId
-    ? [{ id: courseId, name: courseId }]
-    : await listCoursesData({ include_archived: false, bypassCache });
+  const courses = await resolveTargetCourses({ courseId, course_query, include_archived, bypassCache });
 
   const now = Date.now();
   const maxDue =
@@ -418,7 +407,12 @@ export async function getTodoAndDeadlinesData({
     .map(({ _dueMs, ...rest }) => rest);
 
   const out = {
-    filter: { status: normalizedStatus, days_ahead: days_ahead ?? null, courseId: courseId ?? null },
+    filter: {
+      status: normalizedStatus,
+      days_ahead: days_ahead ?? null,
+      courseId: courseId ?? null,
+      ...(course_query ? { course_query } : {}),
+    },
     count: filtered.length,
     items: compact ? filtered.map((i) => stripEmpty({ ...i, alternateLink: undefined })) : filtered,
   };
@@ -533,7 +527,16 @@ function makeSnippet(text, terms) {
   return `${start > 0 ? '...' : ''}${clean.slice(start, end)}${end < clean.length ? '...' : ''}`;
 }
 
-export async function searchClassroomData({ query, courseId, compact = false, bypassCache = false } = {}) {
+export async function searchClassroomData({
+  query,
+  courseId,
+  course_query,
+  kind = 'all',
+  only_with_files = false,
+  include_archived = false,
+  compact = false,
+  bypassCache = false,
+} = {}) {
   if (!query || !String(query).trim()) throw new Error('query is required');
   const terms = String(query)
     .toLowerCase()
@@ -541,80 +544,309 @@ export async function searchClassroomData({ query, courseId, compact = false, by
     .split(/\s+/)
     .filter(Boolean);
 
-  const courses = courseId
-    ? [{ id: courseId, name: courseId }]
-    : await listCoursesData({ include_archived: false, bypassCache });
-
+  const courses = await resolveTargetCourses({ courseId, course_query, include_archived, bypassCache });
   const contents = await mapPool(courses, 4, async (c) => ({
     course: c,
     data: await getCourseContentDataInternal(c.id, bypassCache),
   }));
 
+  const targetKind = String(kind || 'all');
   const matches = [];
   for (const res of contents) {
     if (res.status !== 'fulfilled') continue;
     const { course, data } = res.value;
 
-    for (const w of data.courseWork) {
-      const matText = w.materials.map((m) => m.title || '').join(' ');
-      const haystack = `${w.title || ''} ${w.description || ''} ${w.topic || ''} ${matText}`.toLowerCase();
-      if (terms.every((t) => haystack.includes(t))) {
-        matches.push({
-          kind: 'courseWork',
-          courseId: course.id,
-          courseName: course.name,
-          id: w.id,
-          title: w.title,
-          due: w.due,
-          submissionState: w.submissionState,
-          snippet: makeSnippet(w.description || w.title, terms),
-          alternateLink: w.alternateLink,
-          materials: w.materials,
-        });
+    if (targetKind === 'all' || targetKind === 'courseWork') {
+      for (const w of data.courseWork) {
+        if (only_with_files && !w.materials.length) continue;
+        const matText = w.materials.map((m) => `${m.title || ''} ${m.kind || ''}`).join(' ');
+        const haystack = `${w.title || ''} ${w.description || ''} ${w.topic || ''} ${w.submissionState || ''} ${matText}`.toLowerCase();
+        if (terms.every((t) => haystack.includes(t))) {
+          matches.push({
+            kind: 'courseWork',
+            courseId: course.id,
+            courseName: course.name,
+            id: w.id,
+            title: w.title,
+            due: w.due,
+            submissionState: w.submissionState,
+            snippet: makeSnippet(w.description || w.title || matText, terms),
+            alternateLink: w.alternateLink,
+            materials: w.materials,
+          });
+        }
       }
     }
 
-    for (const m of data.courseWorkMaterials) {
-      const matText = m.materials.map((x) => x.title || '').join(' ');
-      const haystack = `${m.title || ''} ${m.description || ''} ${m.topic || ''} ${matText}`.toLowerCase();
-      if (terms.every((t) => haystack.includes(t))) {
-        matches.push({
-          kind: 'material',
-          courseId: course.id,
-          courseName: course.name,
-          id: m.id,
-          title: m.title,
-          created: m.created,
-          snippet: makeSnippet(m.description || m.title, terms),
-          alternateLink: m.alternateLink,
-          materials: m.materials,
-        });
+    if (targetKind === 'all' || targetKind === 'material') {
+      for (const m of data.courseWorkMaterials) {
+        if (only_with_files && !m.materials.length) continue;
+        const matText = m.materials.map((x) => `${x.title || ''} ${x.kind || ''}`).join(' ');
+        const haystack = `${m.title || ''} ${m.description || ''} ${m.topic || ''} ${matText}`.toLowerCase();
+        if (terms.every((t) => haystack.includes(t))) {
+          matches.push({
+            kind: 'material',
+            courseId: course.id,
+            courseName: course.name,
+            id: m.id,
+            title: m.title,
+            created: m.created,
+            snippet: makeSnippet(m.description || m.title || matText, terms),
+            alternateLink: m.alternateLink,
+            materials: m.materials,
+          });
+        }
       }
     }
 
-    for (const a of data.announcements) {
-      const matText = a.materials.map((x) => x.title || '').join(' ');
-      const haystack = `${a.text || ''} ${matText}`.toLowerCase();
-      if (terms.every((t) => haystack.includes(t))) {
-        matches.push({
-          kind: 'announcement',
-          courseId: course.id,
-          courseName: course.name,
-          id: a.id,
-          title: 'Announcement',
-          created: a.created,
-          snippet: makeSnippet(a.text, terms),
-          alternateLink: a.alternateLink,
-          materials: a.materials,
-        });
+    if (targetKind === 'all' || targetKind === 'announcement') {
+      for (const a of data.announcements) {
+        if (only_with_files && !a.materials.length) continue;
+        const matText = a.materials.map((x) => `${x.title || ''} ${x.kind || ''}`).join(' ');
+        const haystack = `${a.text || ''} ${matText}`.toLowerCase();
+        if (terms.every((t) => haystack.includes(t))) {
+          matches.push({
+            kind: 'announcement',
+            courseId: course.id,
+            courseName: course.name,
+            id: a.id,
+            title: 'Announcement',
+            created: a.created,
+            snippet: makeSnippet(a.text || matText, terms),
+            alternateLink: a.alternateLink,
+            materials: a.materials,
+          });
+        }
       }
     }
   }
 
   return {
     query,
+    ...(course_query ? { course_query } : {}),
+    ...(targetKind !== 'all' ? { kind: targetKind } : {}),
     count: matches.length,
     matches: compact ? matches.map((m) => stripEmpty({ ...m, alternateLink: undefined })) : matches,
+  };
+}
+
+function classifyAttachmentType(att) {
+  if (!att || att.kind !== 'driveFile') return att?.kind || 'other';
+  const name = String(att.title || '').toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) return 'image';
+  if (ext === '.pdf') return 'pdf';
+  if (['.doc', '.docx', '.rtf'].includes(ext)) return 'doc';
+  if (['.ppt', '.pptx'].includes(ext)) return 'slides';
+  if (['.xls', '.xlsx', '.csv', '.tsv'].includes(ext)) return 'sheet';
+  if (
+    [
+      '.txt', '.md', '.json', '.xml', '.yaml', '.yml', '.html', '.css',
+      '.js', '.ts', '.py', '.java', '.kt', '.c', '.cpp', '.h', '.cs', '.go', '.rs', '.sql', '.sh', '.ipynb',
+    ].includes(ext)
+  ) {
+    return 'code';
+  }
+  return 'driveFile';
+}
+
+export async function listCourseFilesData({
+  courseId,
+  course_query,
+  kind = 'all',
+  file_type = 'all',
+  query,
+  include_archived = false,
+  compact = false,
+  bypassCache = false,
+} = {}) {
+  if (!courseId && (!course_query || !String(course_query).trim())) {
+    throw new Error('Provide either courseId or course_query to list files');
+  }
+  const courses = await resolveTargetCourses({ courseId, course_query, include_archived, bypassCache });
+  const contents = await mapPool(courses, 4, async (c) => ({
+    course: c,
+    data: await getCourseContentDataInternal(c.id, bypassCache),
+  }));
+
+  const targetKind = String(kind || 'all');
+  const targetType = String(file_type || 'all');
+  const qTerms = query ? String(query).toLowerCase().trim().split(/\s+/).filter(Boolean) : [];
+  const files = [];
+
+  for (const res of contents) {
+    if (res.status !== 'fulfilled') continue;
+    const { course, data } = res.value;
+
+    const pushMaterials = (source, sourceId, sourceTitle, timestamp, materials) => {
+      for (const att of materials || []) {
+        const fType = classifyAttachmentType(att);
+        if (targetType !== 'all') {
+          if (targetType === 'driveFile' && att.kind !== 'driveFile') continue;
+          if (targetType !== 'driveFile' && fType !== targetType) continue;
+        }
+        if (qTerms.length) {
+          const hay = `${att.title || ''} ${sourceTitle || ''} ${course.name || ''}`.toLowerCase();
+          if (!qTerms.every((t) => hay.includes(t))) continue;
+        }
+        files.push({
+          courseId: course.id,
+          courseName: course.name,
+          source,
+          sourceId,
+          sourceTitle,
+          date: timestamp,
+          kind: att.kind,
+          fileType: fType,
+          title: att.title,
+          fileId: att.fileId,
+          url: att.url,
+        });
+      }
+    };
+
+    if (targetKind === 'all' || targetKind === 'courseWork') {
+      for (const w of data.courseWork) {
+        pushMaterials('courseWork', w.id, w.title, w.due, w.materials);
+      }
+    }
+    if (targetKind === 'all' || targetKind === 'material') {
+      for (const m of data.courseWorkMaterials) {
+        pushMaterials('material', m.id, m.title, m.created, m.materials);
+      }
+    }
+    if (targetKind === 'all' || targetKind === 'announcement') {
+      for (const a of data.announcements) {
+        pushMaterials('announcement', a.id, makeSnippet(a.text, []) || 'Announcement', a.created, a.materials);
+      }
+    }
+  }
+
+  return {
+    count: files.length,
+    files: compact ? files.map((f) => stripEmpty({ ...f, url: f.fileId ? undefined : f.url })) : files,
+  };
+}
+
+export async function getRecentAnnouncementsData({
+  courseId,
+  course_query,
+  days_back = 14,
+  limit = 25,
+  include_archived = false,
+  compact = false,
+  bypassCache = false,
+} = {}) {
+  const courses = await resolveTargetCourses({ courseId, course_query, include_archived, bypassCache });
+  const contents = await mapPool(courses, 4, async (c) => ({
+    course: c,
+    data: await getCourseContentDataInternal(c.id, bypassCache),
+  }));
+
+  const cutoff =
+    typeof days_back === 'number' && Number.isFinite(days_back) && days_back > 0
+      ? Date.now() - days_back * 86_400_000
+      : null;
+
+  const list = [];
+  for (const res of contents) {
+    if (res.status !== 'fulfilled') continue;
+    const { course, data } = res.value;
+    for (const a of data.announcements) {
+      const ts = Date.parse(a.created || '');
+      if (cutoff !== null && Number.isFinite(ts) && ts < cutoff) continue;
+      list.push({
+        courseId: course.id,
+        courseName: course.name,
+        id: a.id,
+        text: a.text,
+        created: a.created,
+        _ts: Number.isFinite(ts) ? ts : 0,
+        alternateLink: a.alternateLink,
+        materials: a.materials,
+      });
+    }
+  }
+
+  list.sort((a, b) => b._ts - a._ts);
+  const capped = list.slice(0, Math.max(1, Math.min(limit || 25, 100))).map(({ _ts, ...rest }) => rest);
+
+  return {
+    count: capped.length,
+    announcements: compact ? capped.map((a) => stripEmpty({ ...a, alternateLink: undefined })) : capped,
+  };
+}
+
+export async function getGradesSummaryData({
+  courseId,
+  course_query,
+  include_archived = false,
+  compact = false,
+  bypassCache = false,
+} = {}) {
+  const courses = await resolveTargetCourses({ courseId, course_query, include_archived, bypassCache });
+  const contents = await mapPool(courses, 4, async (c) => ({
+    course: c,
+    data: await getCourseContentDataInternal(c.id, bypassCache),
+  }));
+
+  let overallEarned = 0;
+  let overallPossible = 0;
+  let totalGraded = 0;
+  const courseSummaries = [];
+
+  for (const res of contents) {
+    if (res.status !== 'fulfilled') continue;
+    const { course, data } = res.value;
+    const gradedItems = [];
+    let earned = 0;
+    let possible = 0;
+
+    for (const w of data.courseWork) {
+      const hasGrade = typeof w.assignedGrade === 'number' && Number.isFinite(w.assignedGrade);
+      const isReturned = w.submissionState === 'RETURNED';
+      if (!hasGrade && !isReturned) continue;
+
+      if (hasGrade && typeof w.maxPoints === 'number' && w.maxPoints > 0) {
+        earned += w.assignedGrade;
+        possible += w.maxPoints;
+      }
+      gradedItems.push({
+        id: w.id,
+        title: w.title,
+        type: w.type,
+        due: w.due,
+        assignedGrade: w.assignedGrade,
+        maxPoints: w.maxPoints,
+        submissionState: w.submissionState,
+        late: w.late,
+      });
+    }
+
+    totalGraded += gradedItems.length;
+    overallEarned += earned;
+    overallPossible += possible;
+
+    const pct = possible > 0 ? Math.round((earned / possible) * 1000) / 10 : null;
+    courseSummaries.push({
+      courseId: course.id,
+      courseName: course.name,
+      gradedCount: gradedItems.length,
+      totalWorkCount: data.courseWork.length,
+      earnedPoints: earned,
+      possiblePoints: possible,
+      percentage: pct,
+      items: compact ? gradedItems.map((i) => stripEmpty(i)) : gradedItems,
+    });
+  }
+
+  return {
+    courseCount: courseSummaries.length,
+    gradedCount: totalGraded,
+    overallEarnedPoints: overallEarned,
+    overallPossiblePoints: overallPossible,
+    overallPercentage: overallPossible > 0 ? Math.round((overallEarned / overallPossible) * 1000) / 10 : null,
+    courses: compact ? courseSummaries.map((c) => stripEmpty(c)) : courseSummaries,
   };
 }
 
@@ -624,6 +856,77 @@ const EXPORT = {
   'application/vnd.google-apps.presentation': 'text/plain',
   'application/vnd.google-apps.spreadsheet': 'text/csv',
 };
+
+const EXT_TO_MIME = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
+  '.json': 'application/json',
+  '.jsonl': 'application/json',
+  '.xml': 'application/xml',
+  '.yaml': 'application/yaml',
+  '.yml': 'application/yaml',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.css': 'text/css',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.cjs': 'text/javascript',
+  '.ts': 'text/plain',
+  '.tsx': 'text/plain',
+  '.jsx': 'text/plain',
+  '.py': 'text/plain',
+  '.java': 'text/plain',
+  '.kt': 'text/plain',
+  '.kts': 'text/plain',
+  '.c': 'text/plain',
+  '.h': 'text/plain',
+  '.cpp': 'text/plain',
+  '.hpp': 'text/plain',
+  '.cc': 'text/plain',
+  '.cs': 'text/plain',
+  '.go': 'text/plain',
+  '.rs': 'text/plain',
+  '.rb': 'text/plain',
+  '.php': 'text/plain',
+  '.sql': 'text/plain',
+  '.sh': 'text/plain',
+  '.bash': 'text/plain',
+  '.zsh': 'text/plain',
+  '.ps1': 'text/plain',
+  '.r': 'text/plain',
+  '.m': 'text/plain',
+  '.tex': 'text/plain',
+  '.log': 'text/plain',
+  '.ini': 'text/plain',
+  '.toml': 'text/plain',
+  '.gradle': 'text/plain',
+  '.properties': 'text/plain',
+  '.ipynb': 'application/json',
+};
+
+function inferMimeType(meta) {
+  const mt = String(meta?.mimeType || '').toLowerCase();
+  const name = String(meta?.name || '').toLowerCase();
+  const dot = name.lastIndexOf('.');
+  const ext = dot !== -1 ? name.slice(dot) : '';
+  if (!mt || mt === 'application/octet-stream' || mt === 'binary/octet-stream' || mt === 'application/x-unknown') {
+    if (ext && EXT_TO_MIME[ext]) return EXT_TO_MIME[ext];
+  }
+  return mt === 'image/jpg' ? 'image/jpeg' : mt;
+}
 
 function xlsxText(files) {
   const sharedStrings = [];
@@ -694,6 +997,27 @@ function officeText(buf, mt) {
 const OFFICE_ZIP = /wordprocessingml\.document|presentationml\.presentation|spreadsheetml\.sheet/;
 const OFFICE = /officedocument|msword|ms-powerpoint|ms-excel/;
 
+async function resolveDriveFileMeta(initialFileId) {
+  const visited = new Set();
+  let currentId = initialFileId;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (visited.has(currentId)) {
+      throw new Error(`Circular Google Drive shortcut detected for file ${initialFileId}`);
+    }
+    visited.add(currentId);
+    const enc = encodeURIComponent(currentId);
+    const meta = await g(
+      `${DRIVE}/files/${enc}?fields=id,name,mimeType,size,webViewLink,shortcutDetails&supportsAllDrives=true`
+    );
+    if (meta.mimeType === 'application/vnd.google-apps.shortcut' && meta.shortcutDetails?.targetId) {
+      currentId = meta.shortcutDetails.targetId;
+      continue;
+    }
+    return meta;
+  }
+  throw new Error(`Drive shortcut chain exceeded max depth for file ${initialFileId}`);
+}
+
 export async function readFileData({ fileId, max_chars = 60000, bypassCache = false } = {}) {
   if (!fileId) throw new Error('fileId is required');
   const cacheKey = `file:${fileId}:${max_chars}`;
@@ -701,9 +1025,9 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
   return classroomCache.getOrFetch(
     cacheKey,
     async () => {
-      const id = encodeURIComponent(fileId);
-      const meta = await g(`${DRIVE}/files/${id}?fields=id,name,mimeType,size,webViewLink&supportsAllDrives=true`);
-      const mt = meta.mimeType;
+      const meta = await resolveDriveFileMeta(fileId);
+      const id = encodeURIComponent(meta.id || fileId);
+      const mt = inferMimeType(meta);
       const media = () => g(`${DRIVE}/files/${id}?alt=media&supportsAllDrives=true`, { raw: true });
 
       const formatText = (rawText) => {
@@ -726,12 +1050,29 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
         const r = await g(`${DRIVE}/files/${id}/export?mimeType=${encodeURIComponent(EXPORT[mt])}`, { raw: true });
         return formatText(`# ${meta.name}\n\n${await r.text()}`);
       }
+      if (mt === 'application/vnd.google-apps.drawing') {
+        const r = await g(`${DRIVE}/files/${id}/export?mimeType=${encodeURIComponent('image/png')}`, { raw: true });
+        const base64 = Buffer.from(await r.arrayBuffer()).toString('base64');
+        return {
+          kind: 'image',
+          fileId: meta.id,
+          name: meta.name,
+          mimeType: 'image/png',
+          webViewLink: meta.webViewLink,
+          base64,
+        };
+      }
+      if (mt === 'application/vnd.google-apps.form') {
+        return formatText(
+          `# ${meta.name}\n\nThis attachment is a Google Form and must be opened in a browser: ${meta.webViewLink || '(no link)'}`
+        );
+      }
       if (mt === 'application/pdf') {
         const pdf = await getDocumentProxy(new Uint8Array(await (await media()).arrayBuffer()));
         const { text: t } = await extractText(pdf, { mergePages: true });
         return formatText(`# ${meta.name}\n\n${t || '(no extractable text - probably a scanned PDF)'}`);
       }
-      if (/^image\/(jpeg|png|webp)$/.test(mt)) {
+      if (/^image\/(jpeg|png|webp|gif)$/.test(mt)) {
         if (Number(meta.size) > 4_000_000) {
           throw new Error(`Image too large (${meta.size} bytes, limit ~4MB). Link: ${meta.webViewLink}`);
         }
@@ -745,6 +1086,9 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
           base64,
         };
       }
+      if (mt === 'image/svg+xml') {
+        return formatText(`# ${meta.name}\n\n${await (await media()).text()}`);
+      }
       if (OFFICE_ZIP.test(mt)) {
         return formatText(
           `# ${meta.name}\n\n${officeText(new Uint8Array(await (await media()).arrayBuffer()), mt)}`
@@ -755,13 +1099,39 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
           `"${meta.name}" (${mt}) isn't a readable format here (only .docx/.pptx/.xlsx). Open it here: ${meta.webViewLink}`
         );
       }
-      if (mt.startsWith('text/') || /json|xml|javascript|x-sh|yaml/.test(mt)) {
+      if (
+        mt.startsWith('text/') ||
+        /json|xml|javascript|typescript|ecmascript|x-sh|yaml|sql|csv|markdown|x-python/.test(mt)
+      ) {
         return formatText(`# ${meta.name}\n\n${await (await media()).text()}`);
       }
-      throw new Error(`Unsupported file type ${mt} for "${meta.name}". Link: ${meta.webViewLink}`);
+      throw new Error(`Unsupported file type ${meta.mimeType || mt} for "${meta.name}". Link: ${meta.webViewLink}`);
     },
     { ttlMs: CACHE_TTL.fileFresh, staleMs: CACHE_TTL.fileStale, bypass: bypassCache }
   );
+}
+
+export async function batchReadFilesData({ fileIds, max_chars_each = 20000, bypassCache = false } = {}) {
+  if (!Array.isArray(fileIds) || fileIds.length === 0) {
+    throw new Error('fileIds must be a non-empty array');
+  }
+  if (fileIds.length > 5) {
+    throw new Error('batch_read_files supports at most 5 fileIds per call');
+  }
+  const uniqueIds = [...new Set(fileIds.map((id) => String(id).trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    throw new Error('fileIds must contain at least one valid Drive fileId');
+  }
+  const maxChars = Number.isFinite(max_chars_each) && max_chars_each > 0 ? max_chars_each : 20000;
+  const settled = await mapPool(uniqueIds, 3, (fid) =>
+    readFileData({ fileId: fid, max_chars: maxChars, bypassCache })
+  );
+  const files = settled.map((res, idx) =>
+    res.status === 'fulfilled'
+      ? res.value
+      : { kind: 'error', fileId: uniqueIds[idx], error: String(res.reason?.message || res.reason) }
+  );
+  return { count: files.length, files };
 }
 
 export async function warmClassroomCache() {
@@ -788,13 +1158,38 @@ const mcpFail = (e) => ({
 
 function summarizeArgs(operation, args = {}) {
   if (!args || typeof args !== 'object') return '';
-  if (operation === 'get_course_content' && args.courseId) return `course:${args.courseId}`;
+  if (operation === 'get_course_content') {
+    return args.courseId ? `course:${args.courseId}` : args.course_query ? `course~"${args.course_query}"` : '';
+  }
   if (operation === 'read_file' && args.fileId) return `file:${args.fileId}`;
-  if (operation === 'search_classroom' && args.query) return `q:"${args.query}"`;
-  if (operation === 'get_todo_and_deadlines') {
-    return [args.status || 'pending', args.days_ahead ? `${args.days_ahead}d` : null, args.courseId]
+  if (operation === 'batch_read_files' && Array.isArray(args.fileIds)) {
+    return `files:${args.fileIds.length}`;
+  }
+  if (operation === 'list_course_files') {
+    return [args.courseId || args.course_query, args.file_type !== 'all' ? args.file_type : null, args.query]
       .filter(Boolean)
       .join(' ');
+  }
+  if (operation === 'search_classroom' && args.query) {
+    return [
+      `q:"${args.query}"`,
+      args.courseId ? `course:${args.courseId}` : args.course_query ? `in:"${args.course_query}"` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+  if (operation === 'get_todo_and_deadlines') {
+    return [args.status || 'pending', args.days_ahead ? `${args.days_ahead}d` : null, args.courseId || args.course_query]
+      .filter(Boolean)
+      .join(' ');
+  }
+  if (operation === 'get_recent_announcements') {
+    return [args.days_back ? `${args.days_back}d` : null, args.courseId || args.course_query]
+      .filter(Boolean)
+      .join(' ') || 'recent';
+  }
+  if (operation === 'get_grades_summary') {
+    return args.courseId || args.course_query || 'all';
   }
   if (operation === 'list_courses') {
     return [args.semester, args.query, args.include_archived ? '+archived' : null].filter(Boolean).join(' ') || 'active';
@@ -823,7 +1218,11 @@ export function buildServer(context = {}) {
   const wrapMcp = (operation, fn) => async (args) => {
     const started = Date.now();
     try {
-      if (operation === 'read_file' && Array.isArray(bot.scopes) && !bot.scopes.includes('read_files')) {
+      if (
+        (operation === 'read_file' || operation === 'batch_read_files') &&
+        Array.isArray(bot.scopes) &&
+        !bot.scopes.includes('read_files')
+      ) {
         throw new Error('Forbidden: this bot key does not have the read_files scope.');
       }
       const { result, trace } = await runWithCacheTrace(() => fn(args));
@@ -865,7 +1264,7 @@ export function buildServer(context = {}) {
     'list_courses',
     {
       description:
-        "List the user's Google Classroom courses with normalized semester labels (e.g. \"Spring 2026\"). Filter with `query` or `semester`, then pass a course `id` to `get_course_content`.",
+        "List the user's Google Classroom courses with normalized semester labels (e.g. \"Spring 2026\"). Filter with `query` or `semester`, then pass a course `id` or `course_query` to other tools.",
       inputSchema: {
         query: z.string().optional().describe('Search string for course name or section (e.g. "DS", "Calculus")'),
         semester: z.string().optional().describe('Optional semester filter (e.g. "Spring 2026", "Fall 2025")'),
@@ -881,9 +1280,11 @@ export function buildServer(context = {}) {
     'get_course_content',
     {
       description:
-        'Get everything in a course: topics, coursework (with student submission status & grade), materials, and announcements with normalized attachments (driveFile attachments include a `fileId` for `read_file`).',
+        'Get everything in a course: topics, coursework (with student submission status & grade), materials, and announcements with normalized attachments (`fileId`s for `read_file`). Target by `courseId` or fuzzy `course_query` (e.g. "Data Structures" or "DS").',
       inputSchema: {
-        courseId: z.string().describe('Google Classroom course ID from list_courses'),
+        courseId: z.string().optional().describe('Google Classroom course ID from list_courses'),
+        course_query: z.string().optional().describe('Fuzzy class name or abbreviation (e.g. "Data Structures", "OS")'),
+        include_archived: z.boolean().optional().describe('Allow matching archived courses when using course_query'),
         compact: z.boolean().optional().describe('Omit empty fields and redundant links to reduce tokens'),
       },
       annotations: READ_ONLY_ANNOTATIONS,
@@ -895,7 +1296,7 @@ export function buildServer(context = {}) {
     'get_todo_and_deadlines',
     {
       description:
-        'Get assignments and deadlines across courses (or a specific course), categorized into pending (`assigned` + `missing`), `assigned`, `missing` (overdue & unsubmitted), `done`, or `all`.',
+        'Get assignments and deadlines across courses (or a specific course via `courseId` or `course_query`), categorized into pending (`assigned` + `missing`), `assigned`, `missing` (overdue & unsubmitted), `done`, or `all`.',
       inputSchema: {
         status: z
           .enum(['pending', 'assigned', 'missing', 'done', 'all'])
@@ -907,6 +1308,7 @@ export function buildServer(context = {}) {
           .optional()
           .describe('Only include items due within this many days from now (still retains overdue missing work for pending/missing)'),
         courseId: z.string().optional().describe('Optional single course ID to check'),
+        course_query: z.string().optional().describe('Optional class name or abbreviation to filter by'),
         compact: z.boolean().optional().describe('Omit empty fields and redundant links to reduce tokens'),
       },
       annotations: READ_ONLY_ANNOTATIONS,
@@ -918,10 +1320,17 @@ export function buildServer(context = {}) {
     'search_classroom',
     {
       description:
-        'Search across coursework, materials, and announcements by keyword. Returns matching snippets and attached Drive `fileId`s.',
+        'Search across coursework, materials, and announcements by keyword, optionally scoped to a specific class (`courseId` or `course_query`), item `kind`, or `only_with_files`. Returns snippets and attached Drive `fileId`s.',
       inputSchema: {
         query: z.string().min(1).describe('Keyword or phrase to search for'),
         courseId: z.string().optional().describe('Optional course ID to restrict search'),
+        course_query: z.string().optional().describe('Optional fuzzy class name/abbreviation (e.g. "Linear Algebra", "DS")'),
+        kind: z
+          .enum(['all', 'courseWork', 'material', 'announcement'])
+          .optional()
+          .describe('Restrict search to coursework, materials, announcements, or all (default "all")'),
+        only_with_files: z.boolean().optional().describe('Only return items that have attached files/links'),
+        include_archived: z.boolean().optional().describe('Search archived courses too if matching course_query'),
         compact: z.boolean().optional().describe('Omit empty fields and redundant links to reduce tokens'),
       },
       annotations: READ_ONLY_ANNOTATIONS,
@@ -930,12 +1339,37 @@ export function buildServer(context = {}) {
   );
 
   s.registerTool(
+    'list_course_files',
+    {
+      description:
+        'List all files, PDFs, slides, documents, code files, images, and links inside a specific class (`courseId` or `course_query`). Filter by `kind` (source) or `file_type` (`image`, `pdf`, `doc`, `slides`, `sheet`, `code`, `driveFile`, `youtube`, `link`), and pass returned `fileId`s to `read_file` or `batch_read_files`.',
+      inputSchema: {
+        courseId: z.string().optional().describe('Google Classroom course ID'),
+        course_query: z.string().optional().describe('Fuzzy class name or abbreviation (e.g. "Calculus", "DS")'),
+        kind: z
+          .enum(['all', 'courseWork', 'material', 'announcement'])
+          .optional()
+          .describe('Filter by where the file was posted (default "all")'),
+        file_type: z
+          .enum(['all', 'driveFile', 'image', 'pdf', 'doc', 'slides', 'sheet', 'code', 'youtube', 'link', 'form'])
+          .optional()
+          .describe('Filter by attachment file type (default "all")'),
+        query: z.string().optional().describe('Optional filename or parent title keyword filter'),
+        include_archived: z.boolean().optional().describe('Include archived courses when resolving course_query'),
+        compact: z.boolean().optional().describe('Omit redundant URLs/empty fields to reduce tokens'),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    wrapMcp('list_course_files', async (args) => mcpText(await listCourseFilesData(args)))
+  );
+
+  s.registerTool(
     'read_file',
     {
       description:
-        'Read a Google Drive file by `fileId`: Google Docs/Slides/Sheets, PDFs, Word `.docx`, PowerPoint `.pptx`, Excel `.xlsx`, text/code files, and images (`jpeg`/`png`/`webp`).',
+        'Read a Google Drive file by `fileId`: Google Docs/Slides/Sheets/Drawings, Drive shortcuts, PDFs, Word `.docx`, PowerPoint `.pptx`, Excel `.xlsx`, code/text/markdown files (including `application/octet-stream` extension fallback), and images (`png`/`jpeg`/`webp`/`gif`/`svg`).',
       inputSchema: {
-        fileId: z.string().describe('Google Drive fileId from course content or search results'),
+        fileId: z.string().describe('Google Drive fileId from course content, list_course_files, or search results'),
         max_chars: z.number().int().positive().optional().describe('Max characters to return for text documents (default 60000)'),
       },
       annotations: READ_ONLY_ANNOTATIONS,
@@ -952,6 +1386,77 @@ export function buildServer(context = {}) {
       }
       return mcpText(res.text);
     })
+  );
+
+  s.registerTool(
+    'batch_read_files',
+    {
+      description:
+        'Read up to 5 Google Drive files in parallel by `fileIds`. Supports text, PDFs, Office docs, code files, and native image blocks.',
+      inputSchema: {
+        fileIds: z.array(z.string()).min(1).max(5).describe('1 to 5 Google Drive fileIds to read in parallel'),
+        max_chars_each: z.number().int().positive().optional().describe('Max characters per text document (default 20000)'),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    wrapMcp('batch_read_files', async (args) => {
+      const res = await batchReadFilesData(args);
+      const content = [];
+      const textSummaries = [];
+      for (const f of res.files) {
+        if (f.kind === 'image') {
+          content.push({ type: 'text', text: `Image: ${f.name} (fileId: ${f.fileId})` });
+          content.push({ type: 'image', data: f.base64, mimeType: f.mimeType });
+        } else if (f.kind === 'error') {
+          textSummaries.push({ fileId: f.fileId, error: f.error });
+        } else {
+          textSummaries.push({
+            fileId: f.fileId,
+            name: f.name,
+            mimeType: f.mimeType,
+            truncated: f.truncated,
+            text: f.text,
+          });
+        }
+      }
+      if (textSummaries.length > 0 || content.length === 0) {
+        content.unshift({ type: 'text', text: JSON.stringify({ count: res.count, files: textSummaries }) });
+      }
+      return { content };
+    })
+  );
+
+  s.registerTool(
+    'get_recent_announcements',
+    {
+      description:
+        'Fetch recent instructor announcements across all active courses or a specific class (`courseId` or `course_query`), ordered newest-first with attachment `fileId`s.',
+      inputSchema: {
+        courseId: z.string().optional().describe('Optional course ID to filter by'),
+        course_query: z.string().optional().describe('Optional fuzzy class name/abbreviation'),
+        days_back: z.number().nonnegative().optional().describe('Lookback window in days (default 14, 0 = all)'),
+        limit: z.number().int().positive().max(100).optional().describe('Maximum announcements to return (default 25)'),
+        compact: z.boolean().optional().describe('Omit empty fields and redundant links'),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    wrapMcp('get_recent_announcements', async (args) => mcpText(await getRecentAnnouncementsData(args)))
+  );
+
+  s.registerTool(
+    'get_grades_summary',
+    {
+      description:
+        'Summarize returned/graded assignments across courses (or one course via `courseId` or `course_query`), including earned points, max points, percentages, and per-assignment grades.',
+      inputSchema: {
+        courseId: z.string().optional().describe('Optional course ID to check'),
+        course_query: z.string().optional().describe('Optional fuzzy class name/abbreviation'),
+        include_archived: z.boolean().optional().describe('Include archived courses'),
+        compact: z.boolean().optional().describe('Omit empty fields'),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    wrapMcp('get_grades_summary', async (args) => mcpText(await getGradesSummaryData(args)))
   );
 
   // Resource: live catalog of active courses
@@ -1023,7 +1528,7 @@ export function buildServer(context = {}) {
             role: 'user',
             content: {
               type: 'text',
-              text: `Use \`list_courses\` and \`get_todo_and_deadlines\` (with status="pending" and days_ahead=${days_ahead}) to check all my active courses. Group the briefing into: (1) Overdue / Missing right now, (2) Due in the next ${days_ahead} days ordered by deadline, and (3) Undated open work. Include course names, max points, and Classroom links.`,
+              text: `Use \`list_courses\`, \`get_todo_and_deadlines\` (with status="pending" and days_ahead=${days_ahead}), and \`get_recent_announcements\` to check all my active courses. Group the briefing into: (1) Overdue / Missing right now, (2) Due in the next ${days_ahead} days ordered by deadline, (3) Recent instructor announcements, and (4) Undated open work.`,
             },
           },
         ],
@@ -1034,7 +1539,7 @@ export function buildServer(context = {}) {
   s.registerPrompt(
     'assignment_helper',
     {
-      description: 'Inspect an assignment and any attached Drive specs/PDFs to help plan or solve it.',
+      description: 'Inspect an assignment and any attached Drive specs/PDFs/images to help plan or solve it.',
       argsSchema: {
         course_query: z.string().describe('Course name or abbreviation (e.g. "DS", "OS")'),
         assignment_query: z.string().describe('Assignment title or keyword'),
@@ -1060,7 +1565,7 @@ export function buildServer(context = {}) {
             role: 'user',
             content: {
               type: 'text',
-              text: `Find course "${course_query}" using \`list_courses\`, locate "${assignment_query}" via \`get_course_content\` or \`search_classroom\`, and read all attached Drive files using \`read_file\`. Summarize deliverables, grading rubric/points, deadline, and a step-by-step action checklist.`,
+              text: `Search for "${assignment_query}" inside class "${course_query}" using \`search_classroom\` (or \`get_course_content\` with course_query="${course_query}"), and read all attached Drive specs/PDFs/images using \`batch_read_files\` or \`read_file\`. Summarize deliverables, grading points, deadline, and a step-by-step action checklist.`,
             },
           },
         ],
@@ -1071,7 +1576,7 @@ export function buildServer(context = {}) {
   s.registerPrompt(
     'study_plan',
     {
-      description: 'Build a structured study plan for a course from its syllabus, materials, and deadlines.',
+      description: 'Build a structured study plan for a course from its syllabus, materials, files, and deadlines.',
       argsSchema: {
         course_query: z.string().describe('Course name or abbreviation'),
       },
@@ -1096,7 +1601,7 @@ export function buildServer(context = {}) {
             role: 'user',
             content: {
               type: 'text',
-              text: `Look up "${course_query}" via \`list_courses\`, fetch its full topics, materials, announcements, and coursework via \`get_course_content\`, read any syllabus/outline Drive files with \`read_file\`, and build a week-by-week study plan aligned with upcoming deadlines.`,
+              text: `Fetch course content for "${course_query}" via \`get_course_content\` (with course_query="${course_query}") and list files via \`list_course_files\`, read key syllabus/outline files with \`batch_read_files\` / \`read_file\`, and build a week-by-week study plan aligned with upcoming deadlines.`,
             },
           },
         ],
