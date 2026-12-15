@@ -2,6 +2,7 @@ package com.example.ui.dialogs
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -171,26 +173,30 @@ fun FilePreviewDialog(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     val scrollState = rememberScrollState()
+                    val previewText = if (material.cachedContent.isNotBlank()) {
+                        material.cachedContent.removePrefix("# ").trim()
+                    } else {
+                        "${material.title}\n\n${materialMeta(material)}"
+                    }
                     Column(
                         modifier = Modifier
                             .padding(16.dp)
                             .verticalScroll(scrollState)
                     ) {
-                        Text(
-                            text = if (material.cachedContent.isNotBlank())
-                                material.cachedContent
-                            else
-                                "${material.title}\n\n${materialMeta(material)}",
-                            style = if (material.fileType == "CODE")
-                                MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.sp
-                                )
-                            else
-                                MaterialTheme.typography.bodyMedium,
-                            lineHeight = 22.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = previewText,
+                                style = if (material.fileType == "CODE")
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp
+                                    )
+                                else
+                                    MaterialTheme.typography.bodyMedium,
+                                lineHeight = 22.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
 
@@ -207,6 +213,12 @@ fun FilePreviewDialog(
                                     context.startActivity(
                                         Intent(Intent.ACTION_VIEW, Uri.parse(material.url))
                                     )
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "No app available to open this link.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),

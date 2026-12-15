@@ -1,1 +1,17 @@
-{ "rewrites": [{ "source": "/mcp/:key", "destination": "/api/mcp?key=:key" }] }
+{
+  "rewrites": [
+    { "source": "/mcp", "destination": "/api/mcp" },
+    { "source": "/mcp/:key", "destination": "/api/mcp?key=:key" },
+    { "source": "/auth/google", "destination": "/api/auth" },
+    { "source": "/auth/google/callback", "destination": "/api/auth" },
+    { "source": "/api/admin/:path*", "destination": "/api/admin" },
+    { "source": "/openapi.json", "destination": "/api/plugin?route=openapi" },
+    { "source": "/.well-known/ai-plugin.json", "destination": "/api/plugin?route=ai-plugin" },
+    { "source": "/api/health", "destination": "/api/plugin?route=health" },
+    { "source": "/api/courses", "destination": "/api/plugin?route=courses" },
+    { "source": "/api/courses/:courseId", "destination": "/api/plugin?route=course&courseId=:courseId" },
+    { "source": "/api/todo", "destination": "/api/plugin?route=todo" },
+    { "source": "/api/search", "destination": "/api/plugin?route=search" },
+    { "source": "/api/files/:fileId", "destination": "/api/plugin?route=file&fileId=:fileId" }
+  ]
+}

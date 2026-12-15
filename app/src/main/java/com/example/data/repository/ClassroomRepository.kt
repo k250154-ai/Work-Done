@@ -62,6 +62,8 @@ class ClassroomRepository(
 
     val coursesFlow: Flow<List<CourseEntity>> = courseDao.getAllCourses()
     val allAssignmentsFlow: Flow<List<AssignmentEntity>> = assignmentDao.getAllAssignments()
+    val allAnnouncementsFlow: Flow<List<AnnouncementEntity>> = announcementDao.getAllAnnouncements()
+    val allMaterialsFlow: Flow<List<CourseMaterialEntity>> = materialDao.getAllMaterials()
     val allSubmissionsFlow: Flow<List<SubmissionEntity>> = submissionDao.getAllSubmissions()
     val pendingQueueCountFlow: Flow<Int> = syncQueueDao.getPendingCountFlow()
     val syncQueueFlow: Flow<List<SyncQueueEntity>> = syncQueueDao.getAllQueueItems()

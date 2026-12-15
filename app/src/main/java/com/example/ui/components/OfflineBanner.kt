@@ -37,7 +37,6 @@ import com.example.ui.theme.AmberTertiary
 @Composable
 fun OfflineBanner(
     isOnline: Boolean,
-    pendingQueueCount: Int,
     onGoOnline: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -80,10 +79,7 @@ fun OfflineBanner(
                             color = AmberOnContainer
                         )
                         Text(
-                            text = if (pendingQueueCount > 0)
-                                "$pendingQueueCount submission(s) queued for auto-sync"
-                            else
-                                "Cached coursework remains available",
+                            text = "Saved classes & notes remain available on this phone",
                             style = MaterialTheme.typography.bodySmall,
                             color = AmberOnContainer.copy(alpha = 0.8f)
                         )

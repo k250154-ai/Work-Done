@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,16 +58,21 @@ import com.example.ui.dialogs.AccountSettingsDialog
 import com.example.ui.dialogs.FilePreviewDialog
 import com.example.ui.dialogs.SyncManagerDialog
 import com.example.ui.screens.assignment_detail.AssignmentDetailScreen
+import com.example.ui.screens.assistant.StudyAssistantScreen
+import com.example.ui.screens.assistant.StudyAssistantViewModel
+import com.example.ui.screens.assistant.StudyDataSnapshot
 import com.example.ui.screens.course_detail.CourseDetailScreen
 import com.example.ui.screens.courses.CoursesScreen
 import com.example.ui.screens.todo.TodoProgressScreen
 import com.example.ui.theme.MintSageContainer
 import com.example.ui.theme.MintSagePrimary
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.configureAppCheck
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
@@ -89,16 +96,25 @@ private data class NavDestinationState(
 }
 
 @Composable
-fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
+fun ClassSyncApp(
+    viewModel: ClassroomViewModel = viewModel(),
+    assistantViewModel: StudyAssistantViewModel = viewModel()
+) {
     val courses by viewModel.courses.collectAsState()
     val allAssignments by viewModel.allAssignments.collectAsState()
-    val submissions by viewModel.repository.allSubmissionsFlow.collectAsState(initial = emptyList())
+    val allAnnouncements by viewModel.allAnnouncements.collectAsState()
+    val allMaterials by viewModel.allMaterials.collectAsState()
+    val submissions by viewModel.allSubmissions.collectAsState()
     val pendingQueueCount by viewModel.pendingQueueCount.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val isSimulatedOffline by viewModel.isSimulatedOffline.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncMessage by viewModel.syncMessage.collectAsState()
     val accountState by viewModel.accountState.collectAsState()
+
+    val assistantCourseScope by assistantViewModel.selectedCourseId.collectAsState()
+    val assistantMessages by assistantViewModel.messages.collectAsState()
+    val assistantUiState by assistantViewModel.uiState.collectAsState()
 
     val selectedCourseId by viewModel.selectedCourseId.collectAsState()
     val selectedAssignmentId by viewModel.selectedAssignmentId.collectAsState()
@@ -108,6 +124,18 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
 
     var selectedNavTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(courses, allAssignments, allAnnouncements, allMaterials, submissions) {
+        assistantViewModel.updateSnapshot(
+            StudyDataSnapshot(
+                courses = courses,
+                assignments = allAssignments,
+                announcements = allAnnouncements,
+                materials = allMaterials,
+                submissions = submissions
+            )
+        )
+    }
 
     LaunchedEffect(syncMessage) {
         val msg = syncMessage
@@ -132,12 +160,14 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         selectedAssignmentId != null -> currentAssignment?.title ?: "Assignment"
         selectedCourseId != null -> currentCourse?.name ?: "Course"
         selectedNavTab == 1 -> "To-Do & Progress"
+        selectedNavTab == 2 -> "Study Assistant"
         else -> "ClassSync"
     }
 
     val topBarSubtitle = when {
         selectedAssignmentId != null -> currentCourse?.name
         selectedCourseId != null -> currentCourse?.section?.takeIf { it.isNotBlank() }
+        selectedNavTab == 2 -> "Gemini AI • ${courses.size} classes"
         else -> null
     }
 
@@ -231,6 +261,30 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                             ),
                             modifier = Modifier.testTag("nav_item_todo")
                         )
+                        NavigationBarItem(
+                            selected = selectedNavTab == 2,
+                            onClick = { selectedNavTab = 2 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selectedNavTab == 2) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                                    contentDescription = "Study Assistant"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Assistant",
+                                    fontWeight = if (selectedNavTab == 2) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MintSageContainer,
+                                selectedIconColor = MintSagePrimary,
+                                selectedTextColor = MintSagePrimary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_item_assistant")
+                        )
                     }
                 }
             }
@@ -244,7 +298,6 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
         ) {
             OfflineBanner(
                 isOnline = isOnline,
-                pendingQueueCount = pendingQueueCount,
                 onGoOnline = { viewModel.toggleSimulatedOffline() }
             )
 
@@ -282,7 +335,13 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                         CourseDetailScreen(
                             courseId = dest.courseId,
                             viewModel = viewModel,
-                            onSelectAssignment = { viewModel.selectAssignment(it) }
+                            onSelectAssignment = { viewModel.selectAssignment(it) },
+                            onOpenStudyAssistant = { cid ->
+                                assistantViewModel.selectCourseScope(cid)
+                                viewModel.selectAssignment(null)
+                                viewModel.selectCourse(null)
+                                selectedNavTab = 2
+                            }
                         )
                     }
                     dest.navTab == 1 -> {
@@ -290,8 +349,27 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                             assignments = allAssignments,
                             courses = courses,
                             submissions = submissions,
-                            pendingQueueCount = pendingQueueCount,
+                            isSyncing = isSyncing,
+                            onManualSync = { viewModel.manualSyncNow() },
                             onSelectAssignment = { viewModel.selectAssignment(it) }
+                        )
+                    }
+                    dest.navTab == 2 -> {
+                        StudyAssistantScreen(
+                            courses = courses,
+                            assignments = allAssignments,
+                            announcements = allAnnouncements,
+                            materials = allMaterials,
+                            selectedCourseId = assistantCourseScope,
+                            messages = assistantMessages,
+                            uiState = assistantUiState,
+                            isOnline = isOnline,
+                            onSelectCourseScope = { assistantViewModel.selectCourseScope(it) },
+                            onSendQuery = { assistantViewModel.sendQuery(it) },
+                            onRetryQuery = { assistantViewModel.sendQuery(it, isRetry = true) },
+                            onStopGenerating = { assistantViewModel.stopGenerating() },
+                            onClearConversation = { assistantViewModel.clearConversation() },
+                            onDismissError = { assistantViewModel.dismissError() }
                         )
                     }
                     else -> {
@@ -304,7 +382,8 @@ fun ClassSyncApp(viewModel: ClassroomViewModel = viewModel()) {
                             onOpenAccountDialog = { viewModel.setShowSettingsDialog(true) },
                             onSelectCourse = { viewModel.selectCourse(it) },
                             onTogglePinned = { cId, pinned -> viewModel.toggleCoursePinned(cId, pinned) },
-                            onToggleOfflineDownload = { cId, downloaded -> viewModel.toggleCourseDownload(cId, downloaded) }
+                            onToggleOfflineDownload = { cId, downloaded -> viewModel.toggleCourseDownload(cId, downloaded) },
+                            onOpenTodoTab = { selectedNavTab = 1 }
                         )
                     }
                 }

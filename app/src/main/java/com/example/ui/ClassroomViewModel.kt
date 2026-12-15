@@ -34,6 +34,15 @@ class ClassroomViewModel(application: Application) : AndroidViewModel(applicatio
     val allAssignments: StateFlow<List<AssignmentEntity>> = repository.allAssignmentsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allAnnouncements: StateFlow<List<AnnouncementEntity>> = repository.allAnnouncementsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allMaterials: StateFlow<List<CourseMaterialEntity>> = repository.allMaterialsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allSubmissions: StateFlow<List<SubmissionEntity>> = repository.allSubmissionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val pendingQueueCount: StateFlow<Int> = repository.pendingQueueCountFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 

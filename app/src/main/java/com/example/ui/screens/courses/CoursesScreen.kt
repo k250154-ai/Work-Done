@@ -2,6 +2,7 @@ package com.example.ui.screens.courses
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.School
@@ -44,6 +45,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -58,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -98,6 +101,7 @@ fun CoursesScreen(
     onSelectCourse: (String) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
     onToggleOfflineDownload: (String, Boolean) -> Unit,
+    onOpenTodoTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf("All") }
@@ -163,6 +167,12 @@ fun CoursesScreen(
                         count = "$currentCount",
                         icon = Icons.Default.School,
                         accentColor = MintSagePrimary,
+                        onClick = if (selectedFilter != "All" || searchQuery.isNotBlank()) {
+                            {
+                                selectedFilter = "All"
+                                searchQuery = ""
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f)
                     )
                     OverviewStatCard(
@@ -170,6 +180,7 @@ fun CoursesScreen(
                         count = "$dueThisWeek",
                         icon = Icons.Default.Assignment,
                         accentColor = AmberTertiary,
+                        onClick = onOpenTodoTab,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -274,6 +285,19 @@ fun CoursesScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (searchQuery.isNotBlank() || selectedFilter != "All") {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        selectedFilter = "All"
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Text("Reset Filters")
+                                }
+                            }
                         }
                     }
                 }
@@ -330,14 +354,20 @@ private fun SemesterHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isOpen) 180f else 0f,
+        animationSpec = tween(220),
+        label = "semesterChevron"
+    )
     val rowModifier = if (isCurrent) modifier else modifier
-        .clip(RoundedCornerShape(12.dp))
+        .clip(RoundedCornerShape(14.dp))
         .clickable(role = Role.Button, onClickLabel = if (isOpen) "Collapse $label" else "Expand $label") { onToggle() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = rowModifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
             .testTag("semester_header_$label")
     ) {
         Text(
@@ -347,17 +377,25 @@ private fun SemesterHeader(
             color = if (isCurrent) MintSagePrimary else MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (count == 1) "1 class" else "$count classes",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (isCurrent) MintSageContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainer
+        ) {
+            Text(
+                text = if (count == 1) "1 class" else "$count classes",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isCurrent) MintSageOnContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
         Spacer(modifier = Modifier.weight(1f))
         if (!isCurrent) {
             Icon(
-                imageVector = if (isOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = if (isOpen) "Collapse $label" else "Expand $label",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(chevronRotation)
             )
         }
     }
@@ -416,13 +454,21 @@ fun OverviewStatCard(
     count: String,
     icon: ImageVector,
     accentColor: Color,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val cardMod = if (onClick != null) {
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .pressScaleClickable(onClick = onClick)
+    } else {
+        modifier
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
+        modifier = cardMod
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

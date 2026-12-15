@@ -329,9 +329,9 @@ fun AccountSettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (accountState.isConnected) {
+                                val syncFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
                                 val syncLabel = if (accountState.lastSyncedAt > 0L) {
-                                    val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-                                    "Synced ${fmt.format(Date(accountState.lastSyncedAt))}"
+                                    "Synced ${syncFmt.format(Date(accountState.lastSyncedAt))}"
                                 } else {
                                     "Connected"
                                 }
@@ -709,7 +709,7 @@ fun AccountSettingsDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Test offline coursework cache & queued submissions",
+                                text = "Test offline coursework cache & local notes",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

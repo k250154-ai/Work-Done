@@ -33,18 +33,20 @@ import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AssignmentLate
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +61,7 @@ import com.example.data.local.entities.SubmissionEntity
 import com.example.ui.components.SegmentedPillTabs
 import com.example.ui.components.pressScaleClickable
 import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberOnContainer
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.MintSageContainer
@@ -69,24 +72,24 @@ import com.example.ui.theme.StatusGraded
 import com.example.ui.theme.StatusGradedContainer
 import com.example.ui.theme.StatusMissing
 import com.example.ui.theme.StatusMissingContainer
-import com.example.ui.theme.StatusQueuedContainer
-import com.example.ui.theme.StatusQueuedOffline
 import com.example.ui.theme.StatusTurnedIn
 import com.example.ui.theme.StatusTurnedInContainer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodoProgressScreen(
     assignments: List<AssignmentEntity>,
     courses: List<CourseEntity>,
     submissions: List<SubmissionEntity>,
-    pendingQueueCount: Int,
+    isSyncing: Boolean = false,
+    onManualSync: () -> Unit = {},
     onSelectAssignment: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
 
     val courseMap = remember(courses) { courses.associateBy { it.id } }
     val submissionMap = remember(submissions) { submissions.associateBy { it.courseWorkId } }
@@ -129,89 +132,87 @@ fun TodoProgressScreen(
         "Done (${doneList.size})"
     )
 
-    val dayFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-    val shortFmt = SimpleDateFormat("MMM d", Locale.getDefault())
-    val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val dayFmt = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()) }
+    val shortFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     val dayMs = 24L * 60 * 60 * 1000
-    val startOfToday = java.util.Calendar.getInstance().apply {
-        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
-        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-    }.timeInMillis
+    val startOfToday = remember {
+        java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("todo_progress_screen")
+    PullToRefreshBox(
+        isRefreshing = isSyncing,
+        onRefresh = onManualSync,
+        modifier = modifier.fillMaxSize()
     ) {
-        // Overall Progress Card
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .fillMaxSize()
+                .testTag("todo_progress_screen")
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Coursework Progress",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "$completedCount of $totalAssignments completed (${(targetFraction * 100).toInt()}%)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            // Overall Progress Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Coursework Progress",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "$completedCount of $totalAssignments completed (${(targetFraction * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
-                    if (pendingQueueCount > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (missingList.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = StatusMissingContainer
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudQueue,
-                                    contentDescription = null,
-                                    tint = AmberTertiary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "$pendingQueueCount queued",
+                                    text = "${missingList.size} overdue",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AmberTertiary,
-                                    fontWeight = FontWeight.Bold
+                                    color = StatusMissing,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    LinearProgressIndicator(
+                        progress = { animatedProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = MintSagePrimary,
+                        trackColor = MintSageContainer,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = MintSagePrimary,
-                    trackColor = MintSageContainer
-                )
             }
-        }
 
         // Animated Segmented Pill Tabs
         Box(
@@ -285,7 +286,6 @@ fun TodoProgressScreen(
                     items(currentList, key = { it.id }) { assignment ->
                         val course = courseMap[assignment.courseId]
                         val sub = submissionMap[assignment.id]
-                        val isPending = sub?.syncState?.startsWith("PENDING") == true
 
                         val iconTint = when (tabIdx) {
                             0 -> StatusAssigned
@@ -376,31 +376,9 @@ fun TodoProgressScreen(
                                     }
                                 }
 
-                                if (isPending) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = StatusQueuedContainer
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.CloudQueue,
-                                                contentDescription = null,
-                                                tint = StatusQueuedOffline,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Queued",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = StatusQueuedOffline,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                } else if (sub?.assignedGrade != null) {
+                                val dueForBadge = assignment.dueDate
+                                val dueDayOffset = if (dueForBadge == null) 99 else Math.floorDiv(dueForBadge - startOfToday, dayMs).toInt()
+                                if (sub?.assignedGrade != null) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = StatusGradedContainer
@@ -413,6 +391,19 @@ fun TodoProgressScreen(
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                         )
                                     }
+                                } else if (tabIdx == 0 && (dueDayOffset == 0 || dueDayOffset == 1)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = AmberContainer
+                                    ) {
+                                        Text(
+                                            text = if (dueDayOffset == 0) "Today" else "Tomorrow",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberOnContainer,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -420,5 +411,6 @@ fun TodoProgressScreen(
                 }
             }
         }
+    }
     }
 }

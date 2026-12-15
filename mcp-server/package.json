@@ -1,11 +1,17 @@
 {
-  "name": "mcp-server",
-  "version": "1.0.0",
-  "description": "Google Classroom + Drive MCP server",
+  "name": "classsync-mcp-server",
+  "version": "1.2.0",
+  "description": "Minimal ClassSync Web Console + High-Performance Google Classroom & Drive MCP Server",
+  "type": "module",
+  "bin": {
+    "classroom-mcp": "./stdio.js"
+  },
   "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "start:stdio": "node stdio.js",
     "test": "node test/smoke.mjs"
   },
-  "type": "module",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "^0.8.3",

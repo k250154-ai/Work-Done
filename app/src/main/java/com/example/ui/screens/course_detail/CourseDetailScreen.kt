@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,15 +99,16 @@ fun CourseDetailScreen(
     courseId: String,
     viewModel: ClassroomViewModel,
     onSelectAssignment: (String) -> Unit,
+    onOpenStudyAssistant: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val course by viewModel.getCourse(courseId).collectAsState(initial = null)
-    val announcements by viewModel.getAnnouncements(courseId).collectAsState(initial = emptyList())
-    val assignments by viewModel.getCourseAssignments(courseId).collectAsState(initial = emptyList())
-    val materials by viewModel.getMaterialsForCourse(courseId).collectAsState(initial = emptyList())
+    val course by remember(courseId) { viewModel.getCourse(courseId) }.collectAsState(initial = null)
+    val announcements by remember(courseId) { viewModel.getAnnouncements(courseId) }.collectAsState(initial = emptyList())
+    val assignments by remember(courseId) { viewModel.getCourseAssignments(courseId) }.collectAsState(initial = emptyList())
+    val materials by remember(courseId) { viewModel.getMaterialsForCourse(courseId) }.collectAsState(initial = emptyList())
     val isSyncing by viewModel.isSyncing.collectAsState()
 
-    var selectedTabIndex by remember { mutableIntStateOf(1) }
+    var selectedTabIndex by rememberSaveable(courseId) { mutableIntStateOf(1) }
     val tabs = listOf("Stream", "Classwork", "Materials")
 
     val currentCourse = course ?: return
@@ -168,27 +173,83 @@ fun CourseDetailScreen(
                                 )
                             }
                         }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .padding(start = 10.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .pressScaleClickable { onOpenStudyAssistant(courseId) }
+                                .testTag("course_ask_ai_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "Ask Gemini Study Assistant about this course",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Ask AI",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Person,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val teacherLabel = if (currentCourse.ownerEmail.isNotBlank())
-                            "${currentCourse.ownerName} (${currentCourse.ownerEmail})"
-                        else
-                            currentCourse.ownerName
-                        Text(
-                            text = teacherLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val teacherLabel = if (currentCourse.ownerEmail.isNotBlank())
+                                "${currentCourse.ownerName} (${currentCourse.ownerEmail})"
+                            else
+                                currentCourse.ownerName
+                            Text(
+                                text = teacherLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (currentCourse.enrollmentCode.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.padding(start = 8.dp)
+                            ) {
+                                Text(
+                                    text = currentCourse.enrollmentCode,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -245,21 +306,14 @@ fun StreamTabContent(
     materials: List<CourseMaterialEntity>,
     onOpenMaterial: (CourseMaterialEntity) -> Unit
 ) {
-    val dateFormatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+    val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
     if (announcements.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "No stream announcements yet.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        CourseTabEmptyState(
+            icon = Icons.Default.Campaign,
+            title = "No announcements yet",
+            subtitle = "Instructor posts and stream updates will appear here."
+        )
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -367,24 +421,19 @@ fun ClassworkTabContent(
     onSelectAssignment: (String) -> Unit
 ) {
     if (assignments.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "No coursework assigned yet.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        CourseTabEmptyState(
+            icon = Icons.Default.Assignment,
+            title = "No coursework assigned yet",
+            subtitle = "Assignments and quizzes for this class will show up here."
+        )
     } else {
-        val groupedByTopic = assignments
-            .sortedWith(compareBy<AssignmentEntity> { it.dueDate == null }.thenBy { it.dueDate })
-            .groupBy { it.topic }
+        val groupedByTopic = remember(assignments) {
+            assignments
+                .sortedWith(compareBy<AssignmentEntity> { it.dueDate == null }.thenBy { it.dueDate })
+                .groupBy { it.topic }
+        }
         val now = System.currentTimeMillis()
-        val dateFormatter = SimpleDateFormat("MMM d", Locale.getDefault())
+        val dateFormatter = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -498,18 +547,11 @@ fun MaterialsTabContent(
     onOpenMaterial: (CourseMaterialEntity) -> Unit
 ) {
     if (materials.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "No course materials uploaded yet.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        CourseTabEmptyState(
+            icon = Icons.Default.FolderOpen,
+            title = "No materials yet",
+            subtitle = "Course slides, PDFs, and reference links will appear here."
+        )
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -573,6 +615,49 @@ fun MaterialsTabContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CourseTabEmptyState(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MintSageContainer.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MintSagePrimary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

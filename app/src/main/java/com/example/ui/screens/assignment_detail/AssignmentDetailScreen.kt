@@ -77,16 +77,19 @@ fun AssignmentDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val assignment by viewModel.getAssignment(assignmentId).collectAsState(initial = null)
-    val submission by viewModel.getSubmission(assignmentId).collectAsState(initial = null)
-    val materials by viewModel.getMaterialsForParent(assignmentId).collectAsState(initial = emptyList())
-    val course by viewModel.getCourse(assignment?.courseId ?: "").collectAsState(initial = null)
+    val assignment by remember(assignmentId) { viewModel.getAssignment(assignmentId) }.collectAsState(initial = null)
+    val submission by remember(assignmentId) { viewModel.getSubmission(assignmentId) }.collectAsState(initial = null)
+    val materials by remember(assignmentId) { viewModel.getMaterialsForParent(assignmentId) }.collectAsState(initial = emptyList())
+    val courseId = assignment?.courseId.orEmpty()
+    val course by remember(courseId) { viewModel.getCourse(courseId) }.collectAsState(initial = null)
 
     val currentAssignment = assignment ?: return
 
-    var responseText by remember(submission?.studentResponseText) {
-        mutableStateOf(submission?.studentResponseText ?: "")
+    val savedResponseText = submission?.studentResponseText ?: ""
+    var responseText by remember(savedResponseText) {
+        mutableStateOf(savedResponseText)
     }
+    val hasUnsavedNotes = responseText != savedResponseText
 
     var commentText by remember { mutableStateOf("") }
 
@@ -101,8 +104,8 @@ fun AssignmentDetailScreen(
         list
     }
 
-    val dateFormatter = SimpleDateFormat("EEEE, MMM d 'at' h:mm a", Locale.getDefault())
-    val commentTimeFormatter = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val dateFormatter = remember { SimpleDateFormat("EEEE, MMM d 'at' h:mm a", Locale.getDefault()) }
+    val commentTimeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     val scrollState = rememberScrollState()
 
     val isTurnedIn = submission?.state == "TURNED_IN" || currentAssignment.submissionStatus == "TURNED_IN"
@@ -310,6 +313,8 @@ fun AssignmentDetailScreen(
                         } else {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                            }.onFailure {
+                                viewModel.notifyMessage("No browser or Classroom app available to open link")
                             }
                         }
                     },
@@ -349,29 +354,60 @@ fun AssignmentDetailScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedButton(
-                    onClick = {
-                        viewModel.saveDraft(
-                            currentAssignment.courseId,
-                            currentAssignment.id,
-                            responseText,
-                            emptyList()
+                if (hasUnsavedNotes) {
+                    Button(
+                        onClick = {
+                            viewModel.saveDraft(
+                                currentAssignment.courseId,
+                                currentAssignment.id,
+                                responseText,
+                                emptyList()
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MintSagePrimary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_draft_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("save_draft_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Save,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save notes")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save notes", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.saveDraft(
+                                currentAssignment.courseId,
+                                currentAssignment.id,
+                                responseText,
+                                emptyList()
+                            )
+                        },
+                        enabled = responseText.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_draft_button")
+                    ) {
+                        Icon(
+                            imageVector = if (savedResponseText.isNotBlank()) Icons.Default.CheckCircle else Icons.Default.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (savedResponseText.isNotBlank()) "Notes saved" else "Save notes")
+                    }
                 }
             }
         }
@@ -466,10 +502,11 @@ fun AssignmentDetailScreen(
                     IconButton(
                         onClick = {
                             if (commentText.isNotBlank()) {
-                                viewModel.addPrivateComment(currentAssignment.id, commentText)
+                                viewModel.addPrivateComment(currentAssignment.id, commentText.trim())
                                 commentText = ""
                             }
                         },
+                        enabled = commentText.isNotBlank(),
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("send_comment_button")
@@ -477,7 +514,7 @@ fun AssignmentDetailScreen(
                         Icon(
                             imageVector = Icons.Default.Send,
                             contentDescription = "Save private note",
-                            tint = MintSagePrimary
+                            tint = if (commentText.isNotBlank()) MintSagePrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                         )
                     }
                 }
