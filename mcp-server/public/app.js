@@ -434,6 +434,23 @@ function renderSnippets() {
   } else if (p === 'chatgpt-gpt') {
     title = 'ChatGPT Custom GPT Action (OpenAPI 3.1)';
     code = `1. Create Custom GPT -> Configure -> Actions -> Import from URL:\n   ${origin}/openapi.json\n2. Authentication: API Key\n   Auth Type: Bearer\n   API Key: ${tok}`;
+  } else if (p === 'openai-skills') {
+    title = 'OpenAI Plugin + Skills (mcp-server/openai-plugin/.mcp.json)';
+    code = `# Bundle located at mcp-server/openai-plugin/ (includes .codex-plugin/plugin.json + skills/*/SKILL.md)\nexport CLASSSYNC_BOT_KEY="${tok}"\n\n` + JSON.stringify(
+      {
+        mcpServers: {
+          'classsync-classroom': {
+            type: 'http',
+            url: `${origin}/mcp`,
+            headers: {
+              Authorization: `Bearer ${tok}`,
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
   } else if (p === 'cursor') {
     title = 'Cursor / Windsurf (.cursor/mcp.json)';
     code = JSON.stringify(
