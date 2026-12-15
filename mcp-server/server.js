@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import mcpHandler from './api/mcp.js';
-import pluginHandler from './api/plugin.js';
-import adminHandler from './api/admin.js';
-import authHandler from './api/auth.js';
+import mcpHandler from './routes/mcp.js';
+import pluginHandler from './routes/plugin.js';
+import adminHandler from './routes/admin.js';
+import authHandler from './routes/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -116,7 +116,7 @@ export default async function handler(req, res) {
       return;
     }
 
-    if (pathname.startsWith('/api/admin/')) {
+    if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
       await parseJsonIfPresent(req);
       await adminHandler(req, res);
       return;

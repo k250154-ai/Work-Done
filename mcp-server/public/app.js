@@ -84,6 +84,10 @@ async function boot() {
   try {
     state.session = await api('/api/admin/session');
   } catch (e) {
+    $('auth-gate').classList.remove('hidden');
+    $('app-shell').classList.add('hidden');
+    $('login-error').textContent = e.message;
+    $('login-error').classList.remove('hidden');
     toast(e.message);
     return;
   }

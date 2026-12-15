@@ -199,7 +199,11 @@ try {
   const manifest = await (await realFetch(`${origin}/.well-known/ai-plugin.json`)).json();
   assert.equal(manifest.api.url, `${origin}/openapi.json`);
 
-  // 3. Admin login cookie + Multi-bot key provisioning
+  // 3. Admin session check & login cookie + Multi-bot key provisioning
+  const preSession = await (await realFetch(`${origin}/api/admin/session`)).json();
+  assert.equal(preSession.authenticated, false);
+  assert.equal(preSession.authRequired, true);
+
   const loginRes = await realFetch(`${origin}/api/admin/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
