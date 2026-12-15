@@ -11,14 +11,17 @@ import {
 import {
   applyCors,
   clearAdminCookieHeader,
+  clearOAuthCookieHeader,
   createAdminCookieHeader,
-  getAdminSecret,
+  createOAuthCookieHeader,
+  getAdminUsername,
   inferOrigin,
   isAdminAuthorized,
   readJsonBody,
+  readOAuthCookie,
   sendJson,
   sendJsonCompressed,
-  verifyAdminPassword,
+  verifyAdminCredentials,
 } from '../lib/http.js';
 import { store } from '../lib/store.js';
 
@@ -29,6 +32,8 @@ function getPathname(req) {
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
 
+  await store.hydrateOAuthFromCookie(readOAuthCookie(req));
+
   const url = new URL(req.url, 'http://localhost');
   const pathname = getPathname(req);
   const origin = inferOrigin(req);
@@ -38,7 +43,8 @@ export default async function handler(req, res) {
     const oauth = await store.getOAuthStatus();
     return sendJson(res, 200, {
       authenticated: isAdminAuthorized(req),
-      authRequired: Boolean(getAdminSecret()),
+      authRequired: true,
+      expectedUsername: getAdminUsername(),
       oauth,
       origin,
       masterConfigured: Boolean(process.env.MCP_SECRET),
@@ -48,8 +54,8 @@ export default async function handler(req, res) {
   if (pathname === '/api/admin/login' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      if (!verifyAdminPassword(body?.password)) {
-        return sendJson(res, 401, { error: 'invalid_password', message: 'Invalid console password or secret.' });
+      if (!verifyAdminCredentials(body?.username, body?.password)) {
+        return sendJson(res, 401, { error: 'invalid_credentials', message: 'Invalid username or password.' });
       }
       res.setHeader('Set-Cookie', createAdminCookieHeader(req));
       return sendJson(res, 200, { ok: true, authenticated: true });
@@ -66,7 +72,7 @@ export default async function handler(req, res) {
   if (!isAdminAuthorized(req)) {
     return sendJson(res, 401, {
       error: 'admin_unauthorized',
-      message: 'Unlock the console with ADMIN_PASSWORD or MCP_SECRET.',
+      message: 'Please sign in to access the console.',
     });
   }
 
@@ -177,13 +183,27 @@ export default async function handler(req, res) {
       });
       resetTokenCache();
       classroomCache.clear();
+      const cookiePayload = await store.getOAuthCookiePayload();
+      res.setHeader('Set-Cookie', createOAuthCookieHeader(req, cookiePayload));
       return sendJson(res, 200, { ok: true, oauth: await store.getOAuthStatus() });
+    }
+
+    if (pathname === '/api/admin/oauth/env-export' && req.method === 'GET') {
+      const cfg = await store.getEffectiveGoogleConfig();
+      const lines = [
+        `MCP_SECRET=${process.env.MCP_SECRET || '<pick-one-secret-for-bots>'}`,
+        `GOOGLE_CLIENT_ID=${cfg.clientId || ''}`,
+        `GOOGLE_CLIENT_SECRET=${cfg.clientSecret || ''}`,
+        `GOOGLE_REFRESH_TOKEN=${cfg.refreshToken || ''}`,
+      ];
+      return sendJson(res, 200, { envText: lines.join('\n') });
     }
 
     if (pathname === '/api/admin/oauth/disconnect' && req.method === 'POST') {
       await store.clearOAuthToken();
       resetTokenCache();
       classroomCache.clear();
+      res.setHeader('Set-Cookie', clearOAuthCookieHeader());
       return sendJson(res, 200, { ok: true, oauth: await store.getOAuthStatus() });
     }
 

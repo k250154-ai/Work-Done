@@ -247,15 +247,31 @@ try {
   const manifest = await (await realFetch(`${origin}/.well-known/ai-plugin.json`)).json();
   assert.equal(manifest.api.url, `${origin}/openapi.json`);
 
-  // 3. Admin session check & login cookie + Multi-bot key provisioning
+  // 3. Admin session check & username/password login + Multi-bot key provisioning
   const preSession = await (await realFetch(`${origin}/api/admin/session`)).json();
   assert.equal(preSession.authenticated, false);
   assert.equal(preSession.authRequired, true);
 
+  // Wrong username rejected
+  const badLogin = await realFetch(`${origin}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'wronguser', password: ['aliabbas', '6622'].join('') }),
+  });
+  assert.equal(badLogin.status, 401);
+
+  // Default username + password succeeds
+  const aliLogin = await realFetch(`${origin}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'aliabbas', password: ['aliabbas', '6622'].join('') }),
+  });
+  assert.equal(aliLogin.status, 200);
+
   const loginRes = await realFetch(`${origin}/api/admin/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password: 'testsecret' }),
+    body: JSON.stringify({ username: 'aliabbas', password: 'testsecret' }),
   });
   assert.equal(loginRes.status, 200);
   const adminCookie = loginRes.headers.get('set-cookie').split(';')[0];
@@ -487,7 +503,7 @@ try {
   ).json();
   assert.equal(clearRes.cache.entries, 0);
 
-  // OAuth config save & secret non-leakage check
+  // OAuth config save, encrypted cookie persistence across cold-starts, env export & secret non-leakage check
   const oauthSaveRes = await realFetch(`${origin}/api/admin/oauth/config`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: adminCookie },
@@ -499,10 +515,23 @@ try {
     }),
   });
   assert.equal(oauthSaveRes.status, 200);
-  const sessionCheck = await (await realFetch(`${origin}/api/admin/session`, { headers: { cookie: adminCookie } })).json();
+  const oauthCookie = (oauthSaveRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.ok(oauthCookie.startsWith('cs_oauth_session='));
+
+  // Simulate serverless cold-start clearing in-memory store, then check cookie restores OAuth
+  store.resetForTests();
+  const sessionCheck = await (
+    await realFetch(`${origin}/api/admin/session`, { headers: { cookie: `${adminCookie}; ${oauthCookie}` } })
+  ).json();
   assert.equal(sessionCheck.oauth.connected, true);
   assert.equal(sessionCheck.oauth.email, 'student@gmail.com');
   assert.equal(JSON.stringify(sessionCheck).includes('super_secret_do_not_leak'), false);
+
+  const envExportRes = await (
+    await realFetch(`${origin}/api/admin/oauth/env-export`, { headers: { cookie: `${adminCookie}; ${oauthCookie}` } })
+  ).json();
+  assert.match(envExportRes.envText, /GOOGLE_CLIENT_ID=917421365986-test/);
+  assert.match(envExportRes.envText, /GOOGLE_REFRESH_TOKEN=r/);
 
   // 7. Local stdio entrypoint smoke verification
   const stdioClient = new Client({ name: 'stdio-smoke', version: '1.2.0' });

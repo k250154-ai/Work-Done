@@ -92,35 +92,9 @@ class TelemetryAndAuthStore {
     return this.resolvedFilePath;
   }
 
-  _upstashConfig() {
-    const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
-    const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
-    return url && token ? { url: url.replace(/\/$/, ''), token } : null;
-  }
-
   async ensureLoaded() {
     if (this.loaded) return;
     this.loaded = true;
-
-    // Try Upstash REST if configured
-    const kv = this._upstashConfig();
-    if (kv) {
-      try {
-        const r = await fetch(`${kv.url}/get/classsync_mcp_state`, {
-          headers: { authorization: `Bearer ${kv.token}` },
-        });
-        if (r.ok) {
-          const j = await r.json();
-          if (j?.result) {
-            const parsed = JSON.parse(j.result);
-            this._hydrate(parsed);
-            return;
-          }
-        }
-      } catch {
-        // fallback to disk
-      }
-    }
 
     try {
       const file = this._getStoragePath();
@@ -167,22 +141,6 @@ class TelemetryAndAuthStore {
       fs.renameSync(tmp, file);
     } catch {
       // ignore disk failure on read-only environments
-    }
-
-    const kv = this._upstashConfig();
-    if (kv) {
-      try {
-        await fetch(`${kv.url}/set/classsync_mcp_state`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${kv.token}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        });
-      } catch {
-        // ignore network failure
-      }
     }
   }
 
@@ -627,6 +585,52 @@ class TelemetryAndAuthStore {
     return cfg.refreshToken;
   }
 
+  async hydrateOAuthFromCookie(cookieOAuth) {
+    if (!cookieOAuth || typeof cookieOAuth !== 'object') return false;
+    await this.ensureLoaded();
+    const prev = this.state.oauth || {};
+    let changed = false;
+    const next = { ...prev };
+    if (!next.clientId && cookieOAuth.clientId) {
+      next.clientId = String(cookieOAuth.clientId);
+      changed = true;
+    }
+    if (!next.clientSecret && cookieOAuth.clientSecret) {
+      next.clientSecret = String(cookieOAuth.clientSecret);
+      changed = true;
+    }
+    if (!next.refreshToken && cookieOAuth.refreshToken) {
+      next.refreshToken = String(cookieOAuth.refreshToken);
+      next.connectedAt = cookieOAuth.connectedAt || next.connectedAt || Date.now();
+      changed = true;
+    }
+    if (!next.email && cookieOAuth.email) {
+      next.email = String(cookieOAuth.email);
+      changed = true;
+    }
+    if ((!next.scopes || next.scopes.length === 0) && Array.isArray(cookieOAuth.scopes) && cookieOAuth.scopes.length) {
+      next.scopes = cookieOAuth.scopes;
+      changed = true;
+    }
+    if (changed) {
+      this.state.oauth = next;
+    }
+    return changed;
+  }
+
+  async getOAuthCookiePayload() {
+    await this.ensureLoaded();
+    const cfg = await this.getEffectiveGoogleConfig();
+    const o = this.state.oauth || {};
+    return {
+      clientId: o.clientId || cfg.clientId || '',
+      clientSecret: o.clientSecret || cfg.clientSecret || '',
+      refreshToken: o.refreshToken || '',
+      email: o.email || '',
+      connectedAt: o.connectedAt || null,
+    };
+  }
+
   async getOAuthStatus() {
     await this.ensureLoaded();
     const o = this.state.oauth || {};
@@ -636,10 +640,6 @@ class TelemetryAndAuthStore {
     const hasClientSecret = Boolean(effectiveSecret);
     const webConnected = Boolean(o.refreshToken);
     const envConnected = Boolean(process.env.GOOGLE_REFRESH_TOKEN);
-    const connected = Boolean(
-      (webConnected && (hasClientId || process.env.GOOGLE_REFRESH_TOKEN || true)) ||
-        (hasClientId && hasClientSecret && envConnected)
-    );
     const hasRefresh = webConnected || envConnected;
 
     return {
@@ -651,6 +651,7 @@ class TelemetryAndAuthStore {
       email: o.email || '',
       connectedAt: o.connectedAt || null,
       scopes: o.scopes || [],
+      envSynced: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REFRESH_TOKEN),
     };
   }
 }

@@ -133,10 +133,11 @@ function renderSessionChrome() {
     pillText.textContent = oauth.email
       ? `Google: ${oauth.email}`
       : `Google Connected (${oauth.mode === 'env' ? 'Env Token' : 'Web OAuth'})`;
+    $('oauth-env-box')?.classList.toggle('hidden', Boolean(oauth.envSynced));
     if (oauth.mode === 'web-oauth') {
-      actionBtn.textContent = 'Disconnect Google';
+      actionBtn.textContent = oauth.envSynced ? 'Disconnect Google' : 'Google / Sync Env';
       actionBtn.classList.remove('hidden');
-      actionBtn.onclick = disconnectGoogle;
+      actionBtn.onclick = oauth.envSynced ? disconnectGoogle : openOAuthModal;
     } else {
       actionBtn.textContent = 'Google Settings';
       actionBtn.classList.remove('hidden');
@@ -146,6 +147,7 @@ function renderSessionChrome() {
   } else {
     pill.classList.add('disconnected');
     pillText.textContent = 'Google Not Connected';
+    $('oauth-env-box')?.classList.add('hidden');
     actionBtn.textContent = 'Connect Google';
     actionBtn.classList.remove('hidden');
     actionBtn.onclick = openOAuthModal;
@@ -219,6 +221,21 @@ async function disconnectGoogle() {
   }
 }
 
+$('copy-vercel-env-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/admin/oauth/env-export');
+    await navigator.clipboard.writeText(res.envText);
+    toast('Copied 4 Vercel Env Vars (.env format)');
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$('oauth-disconnect-modal-btn')?.addEventListener('click', async () => {
+  await disconnectGoogle();
+  $('oauth-modal').classList.add('hidden');
+});
+
 // ---- Login / Logout ----
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -226,7 +243,10 @@ $('login-form').addEventListener('submit', async (e) => {
   try {
     await api('/api/admin/login', {
       method: 'POST',
-      body: JSON.stringify({ password: $('login-password').value }),
+      body: JSON.stringify({
+        username: $('login-username').value.trim(),
+        password: $('login-password').value,
+      }),
     });
     $('login-password').value = '';
     await boot();

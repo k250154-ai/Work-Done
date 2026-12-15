@@ -37,20 +37,19 @@ Minimal, high-performance web console and universal **MCP + OpenAPI** server for
 ```bash
 cd mcp-server
 npm install
-cp .env.example .env   # Fill GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, MCP_SECRET / ADMIN_PASSWORD
+cp .env.example .env   # Fill the 4 keys: MCP_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
 npm start
 ```
-Open `http://localhost:3000` in your browser to open the ClassSync MCP Console.
+Open `http://localhost:3000` in your browser to sign in and open the ClassSync MCP Console.
 
 ## Deploy (Vercel or Node Container)
 
 1. Deploy `mcp-server/` (on Vercel, set **Root Directory = `mcp-server`**).
-2. Configure environment variables:
-   - `MCP_SECRET` (master fallback secret & default console unlock password)
-   - `ADMIN_PASSWORD` (optional separate password for the web console)
-   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
-   - `GOOGLE_REFRESH_TOKEN` (optional if connecting via `/auth/google` in the browser)
-   - `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN` (optional for persisting bot keys & logs across serverless cold starts)
+2. Configure just these 4 environment variables in Vercel (you can also copy them in one click inside the console after connecting Google):
+   - `MCP_SECRET` (single token for your chatbots / MCP clients)
+   - `GOOGLE_CLIENT_ID`
+   - `GOOGLE_CLIENT_SECRET`
+   - `GOOGLE_REFRESH_TOKEN`
 3. On your Google Cloud Web OAuth client, add `https://<your-domain>/auth/google/callback` (and `http://localhost:3000/auth/google/callback` for local use) to **Authorized redirect URIs**.
 
 ## Local Verification

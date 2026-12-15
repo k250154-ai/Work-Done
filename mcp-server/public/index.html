@@ -10,26 +10,27 @@
   <body>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
-    <!-- Unlock Gate -->
+    <!-- Minimal Login Gate -->
     <main id="auth-gate" class="auth-gate hidden">
       <section class="auth-card">
         <div class="brand-lockup">
           <span class="brand-dot" aria-hidden="true"></span>
           <div>
-            <h1>ClassSync MCP</h1>
-            <p class="muted">Minimal Classroom &amp; Drive Hub</p>
+            <h1>ClassSync</h1>
+            <p class="muted">Sign in to Console</p>
           </div>
         </div>
-        <p class="auth-hint">
-          Enter your <code>ADMIN_PASSWORD</code> or <code>MCP_SECRET</code> to manage chatbot connectors, view usage analytics, and inspect Classroom caches.
-        </p>
         <form id="login-form" class="stack-sm">
           <label class="field">
-            <span>Console Secret</span>
-            <input id="login-password" type="password" autocomplete="current-password" placeholder="Enter secret..." required />
+            <span>Username</span>
+            <input id="login-username" type="text" autocomplete="username" placeholder="Username" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required />
           </label>
           <p id="login-error" class="error-text hidden"></p>
-          <button type="submit" class="btn btn-primary full-width">Unlock Console</button>
+          <button type="submit" class="btn btn-primary full-width">Sign In</button>
         </form>
       </section>
     </main>
@@ -412,6 +413,16 @@
             </label>
             <button id="oauth-start-btn" type="submit" class="btn btn-primary full-width">Sign in with Google Classroom</button>
           </form>
+
+          <div id="oauth-env-box" class="work-card hidden">
+            <div class="row between gap-xs wrap">
+              <span class="muted" style="font-size:12px;">Sync these 4 keys to Vercel Env so chatbots work permanently across restarts:</span>
+              <div class="row gap-xs">
+                <button id="copy-vercel-env-btn" type="button" class="btn btn-primary btn-xs">Copy 4 Keys</button>
+                <button id="oauth-disconnect-modal-btn" type="button" class="btn btn-danger-ghost btn-xs">Disconnect</button>
+              </div>
+            </div>
+          </div>
 
           <details class="work-card">
             <summary style="cursor:pointer; font-weight:600; font-size:13px;">Configure OAuth Client Credentials or Paste Refresh Token</summary>

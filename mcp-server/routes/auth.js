@@ -1,7 +1,14 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { classroomCache } from '../lib/cache.js';
 import { resetTokenCache } from '../lib/classroom.js';
-import { applyCors, inferOrigin, isAdminAuthorized, sendJson } from '../lib/http.js';
+import {
+  applyCors,
+  createOAuthCookieHeader,
+  inferOrigin,
+  isAdminAuthorized,
+  readOAuthCookie,
+  sendJson,
+} from '../lib/http.js';
 import { store } from '../lib/store.js';
 
 const OAUTH_SCOPES = [
@@ -28,15 +35,17 @@ function parseStateCookie(req) {
   return '';
 }
 
-function redirect(res, location, cookieHeader = '') {
+function redirect(res, location, cookieHeaders = null) {
   res.statusCode = 302;
-  if (cookieHeader) res.setHeader('Set-Cookie', cookieHeader);
+  if (cookieHeaders) res.setHeader('Set-Cookie', cookieHeaders);
   res.setHeader('Location', location);
   res.end();
 }
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
+
+  await store.hydrateOAuthFromCookie(readOAuthCookie(req));
 
   const url = new URL(req.url, 'http://localhost');
   const origin = inferOrigin(req);
@@ -128,7 +137,8 @@ export default async function handler(req, res) {
       classroomCache.clear();
 
       const clearState = `${STATE_COOKIE}=; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`;
-      return redirect(res, '/?oauth=connected', clearState);
+      const oauthCookie = createOAuthCookieHeader(req, await store.getOAuthCookiePayload());
+      return redirect(res, '/?oauth=connected', [clearState, oauthCookie]);
     } catch (e) {
       return redirect(res, `/?oauth=error&reason=${encodeURIComponent(String(e?.message || e))}`);
     }

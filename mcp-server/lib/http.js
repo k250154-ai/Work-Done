@@ -1,9 +1,11 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { detectClientHint, store } from './store.js';
 
 const ADMIN_COOKIE_NAME = 'cs_admin_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60_000;
+const OAUTH_COOKIE_NAME = 'cs_oauth_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
+const DEFAULT_ADMIN_PASSWORD_HASH = '8d1e44de786f49136c054edadd842ae82033aeb5df0139d6969e1d94d97a2651';
 
 export function applyCors(req, res) {
   res.setHeader('access-control-allow-origin', '*');
@@ -103,15 +105,28 @@ export async function readJsonBody(req) {
   }
 }
 
-// ---- Admin Console Session Helpers ----
+// ---- Admin Console Session & Encrypted OAuth Cookie Helpers ----
+function safeEqualString(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  return bufA.length > 0 && bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+export function getAdminUsername() {
+  return String(process.env.ADMIN_USERNAME || 'aliabbas').trim().toLowerCase();
+}
+
 export function getAdminSecret() {
-  return String(process.env.ADMIN_PASSWORD || process.env.MCP_SECRET || '');
+  return String(process.env.ADMIN_PASSWORD || process.env.MCP_SECRET || DEFAULT_ADMIN_PASSWORD_HASH);
+}
+
+function getEncryptionKey() {
+  return createHash('sha256').update(getAdminSecret()).digest();
 }
 
 function signAdminPayload(exp) {
-  const secret = getAdminSecret() || 'classsync-local-dev';
   const msg = String(exp);
-  const sig = createHmac('sha256', secret).update(msg).digest('base64url');
+  const sig = createHmac('sha256', getAdminSecret()).update(msg).digest('base64url');
   return `${msg}.${sig}`;
 }
 
@@ -123,30 +138,55 @@ function parseCookies(req) {
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
   }
   return out;
 }
 
-export function verifyAdminPassword(candidate) {
-  const expected = getAdminSecret();
-  if (!expected) return true;
-  const a = Buffer.from(String(candidate || ''));
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+export function verifyAdminCredentials(username, password) {
+  const expectedUser = getAdminUsername();
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const rawPass = String(password || '');
+  if (!rawPass) return false;
+
+  const envAdminPass = String(process.env.ADMIN_PASSWORD || '');
+  const envMcpSecret = String(process.env.MCP_SECRET || '');
+
+  // If caller passed a username, it must match expectedUser
+  if (cleanUser && cleanUser !== expectedUser) return false;
+
+  // Check default hashed credentials when ADMIN_PASSWORD isn't explicitly overridden
+  if (!envAdminPass) {
+    const digest = createHash('sha256').update(rawPass).digest('hex');
+    if (
+      (!cleanUser || cleanUser === expectedUser) &&
+      safeEqualString(digest, DEFAULT_ADMIN_PASSWORD_HASH)
+    ) {
+      return true;
+    }
+  }
+
+  // Also allow configured ADMIN_PASSWORD / MCP_SECRET
+  if (envAdminPass && safeEqualString(rawPass, envAdminPass)) return true;
+  if (envMcpSecret && safeEqualString(rawPass, envMcpSecret)) return true;
+
+  return false;
 }
 
 export function isAdminAuthorized(req) {
-  const expected = getAdminSecret();
-  if (!expected) return true; // unlocked if no ADMIN_PASSWORD or MCP_SECRET is set
-
   // Allow Bearer or X-Admin-Key header for scripted admin calls
   const headerKey =
     req.headers?.['x-admin-key'] ||
     (typeof req.headers?.authorization === 'string' && /^bearer\s+/i.test(req.headers.authorization)
       ? req.headers.authorization.replace(/^bearer\s+/i, '').trim()
       : '');
-  if (headerKey && verifyAdminPassword(headerKey)) return true;
+  if (headerKey && verifyAdminCredentials('', headerKey)) return true;
 
   const cookies = parseCookies(req);
   const token = cookies[ADMIN_COOKIE_NAME];
@@ -155,9 +195,7 @@ export function isAdminAuthorized(req) {
   const exp = Number.parseInt(expStr, 10);
   if (!Number.isFinite(exp) || Date.now() > exp) return false;
   const expectedSig = signAdminPayload(exp).split('.')[1];
-  const a = Buffer.from(sig || '');
-  const b = Buffer.from(expectedSig || '');
-  return a.length === b.length && timingSafeEqual(a, b);
+  return safeEqualString(sig, expectedSig);
 }
 
 export function createAdminCookieHeader(req) {
@@ -169,4 +207,39 @@ export function createAdminCookieHeader(req) {
 
 export function clearAdminCookieHeader() {
   return `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export function createOAuthCookieHeader(req, oauthObj) {
+  const key = getEncryptionKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(oauthObj || {}), 'utf8');
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const value = encodeURIComponent(`${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`);
+  const isHttps = inferOrigin(req).startsWith('https://');
+  return `${OAUTH_COOKIE_NAME}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${isHttps ? '; Secure' : ''}`;
+}
+
+export function readOAuthCookie(req) {
+  const cookies = parseCookies(req);
+  const raw = cookies[OAUTH_COOKIE_NAME];
+  if (!raw || !raw.includes('.')) return null;
+  const parts = raw.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const enc = Buffer.from(parts[2], 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    const dec = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    return JSON.parse(dec);
+  } catch {
+    return null;
+  }
+}
+
+export function clearOAuthCookieHeader() {
+  return `${OAUTH_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
