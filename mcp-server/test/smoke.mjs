@@ -159,7 +159,8 @@ globalThis.fetch = async (url, init) => {
   return realFetch(url, init);
 };
 
-const { createAppServer } = await import('../server.js');
+const { createAppServer, default: defaultHandler } = await import('../server.js');
+assert.equal(typeof defaultHandler, 'function');
 const { store } = await import('../lib/store.js');
 const { classroomCache } = await import('../lib/cache.js');
 store.resetForTests();
@@ -177,6 +178,8 @@ try {
   assert.match(await htmlRes.text(), /ClassSync MCP Console/);
   assert.equal((await realFetch(`${origin}/styles.css`)).status, 200);
   assert.equal((await realFetch(`${origin}/app.js`)).status, 200);
+  assert.equal((await realFetch(`${origin}/favicon.svg`)).status, 200);
+  assert.equal((await realFetch(`${origin}/favicon.ico`)).status, 204);
 
   const preflight = await realFetch(mcpBase, { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);

@@ -9,44 +9,73 @@ import adminHandler from './api/admin.js';
 import authHandler from './api/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
+// Explicit file paths so Vercel's @vercel/nft tracer bundles all static UI assets
+const STATIC_ASSETS = {
+  '/': {
+    file: path.join(__dirname, 'public', 'index.html'),
+    mime: 'text/html; charset=utf-8',
+    cache: 'no-cache',
+  },
+  '/index.html': {
+    file: path.join(__dirname, 'public', 'index.html'),
+    mime: 'text/html; charset=utf-8',
+    cache: 'no-cache',
+  },
+  '/styles.css': {
+    file: path.join(__dirname, 'public', 'styles.css'),
+    mime: 'text/css; charset=utf-8',
+    cache: 'public, max-age=300',
+  },
+  '/app.js': {
+    file: path.join(__dirname, 'public', 'app.js'),
+    mime: 'application/javascript; charset=utf-8',
+    cache: 'public, max-age=300',
+  },
 };
+
+const FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0B0F0C"/><rect x="7" y="7" width="18" height="18" rx="5" fill="#99D98C"/></svg>';
 
 const staticCache = new Map();
 
 function serveStatic(req, res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  if (rel.includes('..')) return false;
-  const fullPath = path.join(PUBLIC_DIR, rel);
-  if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath)) return false;
+  if (pathname === '/favicon.svg') {
+    res.statusCode = 200;
+    res.setHeader('content-type', 'image/svg+xml');
+    res.setHeader('cache-control', 'public, max-age=86400');
+    res.end(FAVICON_SVG);
+    return true;
+  }
+  if (pathname === '/favicon.ico' || pathname === '/favicon.png') {
+    res.statusCode = 204;
+    res.setHeader('cache-control', 'public, max-age=86400');
+    res.end();
+    return true;
+  }
 
-  const stat = fs.statSync(fullPath);
+  const asset = STATIC_ASSETS[pathname];
+  if (!asset || !fs.existsSync(asset.file)) return false;
+
+  const stat = fs.statSync(asset.file);
   if (!stat.isFile()) return false;
 
-  let entry = staticCache.get(fullPath);
+  let entry = staticCache.get(asset.file);
   if (!entry || entry.mtimeMs !== stat.mtimeMs) {
-    const raw = fs.readFileSync(fullPath);
+    const raw = fs.readFileSync(asset.file);
     entry = {
       mtimeMs: stat.mtimeMs,
       raw,
       gz: gzipSync(raw),
-      ext: path.extname(fullPath),
     };
-    staticCache.set(fullPath, entry);
+    staticCache.set(asset.file, entry);
   }
 
   const accept = String(req.headers['accept-encoding'] || '');
   res.statusCode = 200;
-  res.setHeader('content-type', MIME[entry.ext] || 'application/octet-stream');
+  res.setHeader('content-type', asset.mime);
   res.setHeader('vary', 'Accept-Encoding');
-  res.setHeader('cache-control', entry.ext === '.html' ? 'no-cache' : 'public, max-age=300');
+  res.setHeader('cache-control', asset.cache);
   if (accept.includes('gzip')) {
     res.setHeader('content-encoding', 'gzip');
     res.end(entry.gz);
@@ -57,6 +86,7 @@ function serveStatic(req, res, pathname) {
 }
 
 async function parseJsonIfPresent(req) {
+  if (req.body !== undefined) return;
   const method = (req.method || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
   const ct = String(req.headers['content-type'] || '');
@@ -73,45 +103,47 @@ async function parseJsonIfPresent(req) {
   }
 }
 
-export function createAppServer() {
-  return http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url || '/', 'http://localhost');
-      const pathname = url.pathname;
-      req.query = Object.fromEntries(url.searchParams);
+export default async function handler(req, res) {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const pathname = url.pathname;
+    if (!req.query) req.query = Object.fromEntries(url.searchParams);
 
-      if (pathname === '/' || pathname === '/index.html' || pathname === '/styles.css' || pathname === '/app.js') {
-        if (serveStatic(req, res, pathname)) return;
+    if (serveStatic(req, res, pathname)) return;
+
+    if (pathname.startsWith('/auth/')) {
+      await authHandler(req, res);
+      return;
+    }
+
+    if (pathname.startsWith('/api/admin/')) {
+      await parseJsonIfPresent(req);
+      await adminHandler(req, res);
+      return;
+    }
+
+    if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
+      if (pathname.startsWith('/mcp/')) {
+        const pathKey = decodeURIComponent(pathname.slice('/mcp/'.length)).split('/')[0];
+        if (pathKey && !req.query.key) req.query.key = pathKey;
       }
+      await parseJsonIfPresent(req);
+      await mcpHandler(req, res);
+      return;
+    }
 
-      if (pathname.startsWith('/auth/')) {
-        await authHandler(req, res);
-        return;
-      }
-
-      if (pathname.startsWith('/api/admin/')) {
-        await parseJsonIfPresent(req);
-        await adminHandler(req, res);
-        return;
-      }
-
-      if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
-        if (pathname.startsWith('/mcp/')) {
-          const pathKey = decodeURIComponent(pathname.slice('/mcp/'.length)).split('/')[0];
-          if (pathKey && !req.query.key) req.query.key = pathKey;
-        }
-        await parseJsonIfPresent(req);
-        await mcpHandler(req, res);
-        return;
-      }
-
-      await pluginHandler(req, res);
-    } catch (e) {
+    await pluginHandler(req, res);
+  } catch (e) {
+    if (!res.headersSent) {
       res.statusCode = 500;
       res.setHeader('content-type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ error: String(e?.message || e) }));
     }
-  });
+    res.end(JSON.stringify({ error: String(e?.message || e) }));
+  }
+}
+
+export function createAppServer() {
+  return http.createServer(handler);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
