@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
@@ -533,7 +534,97 @@ try {
   assert.match(envExportRes.envText, /GOOGLE_CLIENT_ID=917421365986-test/);
   assert.match(envExportRes.envText, /GOOGLE_REFRESH_TOKEN=r/);
 
-  // 7. Local stdio entrypoint smoke verification
+  // 7. MCP OAuth 2.1 Discovery + Dynamic Client Registration + PKCE flow
+  const mcp401 = await realFetch(mcpBase, { method: 'POST' });
+  assert.equal(mcp401.status, 401);
+  assert.match(mcp401.headers.get('www-authenticate') || '', /\.well-known\/oauth-protected-resource/);
+
+  const prm = await (await realFetch(`${origin}/.well-known/oauth-protected-resource`)).json();
+  assert.equal(prm.resource, `${origin}/mcp`);
+  assert.equal(prm.authorization_servers[0], origin);
+
+  const asm = await (await realFetch(`${origin}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(asm.authorization_endpoint, `${origin}/oauth/authorize`);
+  assert.equal(asm.token_endpoint, `${origin}/oauth/token`);
+  assert.equal(asm.registration_endpoint, `${origin}/oauth/register`);
+
+  const regRes = await (
+    await realFetch(asm.registration_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'ChatGPT',
+        redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+      }),
+    })
+  ).json();
+  assert.ok(regRes.client_id.startsWith('mcp_'));
+
+  const verifier = 'pkce-verifier-string-1234567890';
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const authFormRes = await realFetch(
+    `${asm.authorization_endpoint}?client_id=${encodeURIComponent(regRes.client_id)}&redirect_uri=${encodeURIComponent(regRes.redirect_uris[0])}&code_challenge=${challenge}&code_challenge_method=S256`
+  );
+  assert.equal(authFormRes.status, 200);
+  assert.match(await authFormRes.text(), /Authorize ClassSync/);
+
+  const authSubmitRes = await realFetch(asm.authorization_endpoint, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      username: 'aliabbas',
+      password: ['aliabbas', '6622'].join(''),
+      client_id: regRes.client_id,
+      redirect_uri: regRes.redirect_uris[0],
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 'st123',
+    }),
+  });
+  assert.equal(authSubmitRes.status, 302);
+  const redirectBack = new URL(authSubmitRes.headers.get('location'));
+  assert.equal(redirectBack.searchParams.get('state'), 'st123');
+  const authCode = redirectBack.searchParams.get('code');
+  assert.ok(authCode);
+
+  const tokenRes = await (
+    await realFetch(asm.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: authCode,
+        redirect_uri: regRes.redirect_uris[0],
+        code_verifier: verifier,
+      }),
+    })
+  ).json();
+  assert.ok(tokenRes.access_token.startsWith('cs_oat_'));
+  assert.ok(tokenRes.refresh_token.startsWith('cs_ort_'));
+
+  const refreshedRes = await (
+    await realFetch(asm.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: tokenRes.refresh_token,
+      }),
+    })
+  ).json();
+  assert.ok(refreshedRes.access_token.startsWith('cs_oat_'));
+
+  const oauthMcpClient = new Client({ name: 'ChatGPT-OAuth-Smoke', version: '1.2.0' });
+  await oauthMcpClient.connect(
+    new StreamableHTTPClientTransport(new URL(mcpBase), {
+      requestInit: { headers: { authorization: `Bearer ${refreshedRes.access_token}` } },
+    })
+  );
+  assert.equal((await oauthMcpClient.listTools()).tools.length, 9);
+  await oauthMcpClient.close();
+
+  // 8. Local stdio entrypoint smoke verification
   const stdioClient = new Client({ name: 'stdio-smoke', version: '1.2.0' });
   const stdioTransport = new StdioClientTransport({
     command: process.execPath,

@@ -450,7 +450,7 @@ function renderSnippets() {
     code = `1. Open Claude.ai -> Settings -> Connectors -> Add custom connector\n2. Connector URL:\n   ${origin}/mcp/${tok}\n3. Auth: None (secret is embedded in the path)\n\nOr via Header:\n   URL: ${origin}/mcp\n   Header: Authorization: Bearer ${tok}`;
   } else if (p === 'chatgpt-mcp') {
     title = 'ChatGPT Developer Mode MCP Connector';
-    code = `1. Settings -> Apps & Connectors -> Advanced -> Enable Developer Mode\n2. Click Create Connector\n3. MCP Server URL:\n   ${origin}/mcp/${tok}\n4. Authentication: None`;
+    code = `Option A (OAuth — auto-discovers automatically):\n1. Server URL: ${origin}/mcp\n2. Authentication: OAuth\n3. Sign in with your ClassSync username & password when prompted.\n\nOption B (Direct Token / No Auth):\n1. Server URL: ${origin}/mcp/${tok}\n2. Authentication: No Auth`;
   } else if (p === 'chatgpt-gpt') {
     title = 'ChatGPT Custom GPT Action (OpenAPI 3.1)';
     code = `1. Create Custom GPT -> Configure -> Actions -> Import from URL:\n   ${origin}/openapi.json\n2. Authentication: API Key\n   Auth Type: Bearer\n   API Key: ${tok}`;

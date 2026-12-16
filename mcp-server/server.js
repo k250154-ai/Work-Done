@@ -7,6 +7,7 @@ import mcpHandler from './routes/mcp.js';
 import pluginHandler from './routes/plugin.js';
 import adminHandler from './routes/admin.js';
 import authHandler from './routes/auth.js';
+import oauthHandler from './routes/oauth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -110,6 +111,15 @@ export default async function handler(req, res) {
     if (!req.query) req.query = Object.fromEntries(url.searchParams);
 
     if (serveStatic(req, res, pathname)) return;
+
+    if (
+      pathname.startsWith('/.well-known/oauth-') ||
+      pathname.startsWith('/.well-known/openid-configuration') ||
+      pathname.startsWith('/oauth/')
+    ) {
+      await oauthHandler(req, res);
+      return;
+    }
 
     if (pathname.startsWith('/auth/')) {
       await authHandler(req, res);

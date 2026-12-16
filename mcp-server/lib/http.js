@@ -42,8 +42,24 @@ export function extractSecret(req) {
 
 export async function authenticateBot(req) {
   const secret = extractSecret(req);
-  const res = await store.verifyToken(secret);
   const clientHint = detectClientHint(req.headers || {});
+  const oauthPayload = verifyOAuthToken(secret, 'cs_oat');
+  if (oauthPayload) {
+    return {
+      authorized: true,
+      isMaster: false,
+      clientHint,
+      bot: {
+        id: 'oauth-mcp',
+        name: oauthPayload.clientName || 'ChatGPT OAuth',
+        platform: 'chatgpt',
+        enabled: true,
+        rateLimitPerMin: 0,
+        scopes: String(oauthPayload.scope || 'read_classroom read_files').split(/\s+/).filter(Boolean),
+      },
+    };
+  }
+  const res = await store.verifyToken(secret);
   return { ...res, clientHint };
 }
 
@@ -242,4 +258,57 @@ export function readOAuthCookie(req) {
 
 export function clearOAuthCookieHeader() {
   return `${OAUTH_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export function sealOAuthData(obj) {
+  const key = getEncryptionKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(obj || {}), 'utf8');
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
+}
+
+export function unsealOAuthData(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const enc = Buffer.from(parts[2], 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    const dec = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    return JSON.parse(dec);
+  } catch {
+    return null;
+  }
+}
+
+export function signOAuthToken(prefix, payloadObj) {
+  const b64 = Buffer.from(JSON.stringify(payloadObj || {}), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getAdminSecret()).update(`${prefix}.${b64}`).digest('base64url');
+  return `${prefix}_${b64}.${sig}`;
+}
+
+export function verifyOAuthToken(token, expectedPrefix) {
+  if (!token || typeof token !== 'string') return null;
+  const prefixTag = `${expectedPrefix}_`;
+  if (!token.startsWith(prefixTag)) return null;
+  const rest = token.slice(prefixTag.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0) return null;
+  const b64 = rest.slice(0, dot);
+  const sig = rest.slice(dot + 1);
+  const expectedSig = createHmac('sha256', getAdminSecret()).update(`${expectedPrefix}.${b64}`).digest('base64url');
+  if (!safeEqualString(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (payload.exp && Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
 }

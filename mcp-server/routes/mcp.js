@@ -1,6 +1,6 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { buildServer } from '../lib/classroom.js';
-import { applyCors, authenticateBot, sendJson } from '../lib/http.js';
+import { applyCors, authenticateBot, inferOrigin, sendJson } from '../lib/http.js';
 import { store } from '../lib/store.js';
 
 export default async function handler(req, res) {
@@ -10,6 +10,13 @@ export default async function handler(req, res) {
   if (!auth.authorized) {
     if (auth.status === 429 && auth.retryAfterSec) {
       res.setHeader('Retry-After', String(auth.retryAfterSec));
+    }
+    if (!auth.status || auth.status === 401) {
+      const origin = inferOrigin(req);
+      res.setHeader(
+        'WWW-Authenticate',
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+      );
     }
     if (auth.bot) {
       void store.recordUsage({
