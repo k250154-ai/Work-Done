@@ -312,3 +312,26 @@ export function verifyOAuthToken(token, expectedPrefix) {
     return null;
   }
 }
+
+export function signBotToken(platform, payloadObj) {
+  const tag = String(platform || 'bot').slice(0, 4).toLowerCase().replace(/[^a-z0-9]/g, '') || 'bot';
+  const b64 = Buffer.from(JSON.stringify(payloadObj || {}), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getAdminSecret()).update(`cs_${tag}.${b64}`).digest('base64url');
+  return `cs_${tag}_${b64}.${sig}`;
+}
+
+export function verifyBotToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const m = /^cs_([a-z0-9]{1,8})_([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
+  if (!m) return null;
+  const [, tag, b64, sig] = m;
+  const expectedSig = createHmac('sha256', getAdminSecret()).update(`cs_${tag}.${b64}`).digest('base64url');
+  if (!safeEqualString(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (!payload || !payload.i) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}

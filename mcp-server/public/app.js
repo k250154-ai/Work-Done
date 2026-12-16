@@ -61,7 +61,16 @@ async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.message || data.error || `Request failed (${res.status})`);
+    const msg = data.message || data.error || `Request failed (${res.status})`;
+    if (res.status === 401 && path !== '/api/admin/login') {
+      stopLivePoll();
+      $('auth-gate').classList.remove('hidden');
+      $('app-shell').classList.add('hidden');
+      $('login-error').textContent = 'Session expired — please sign in again.';
+      $('login-error').classList.remove('hidden');
+      $('login-password').focus();
+    }
+    const err = new Error(msg);
     err.status = res.status;
     throw err;
   }

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { signBotToken, verifyBotToken } from './http.js';
 
 const MAX_EVENTS = 1000;
 const DEFAULT_STATE = () => ({
@@ -156,10 +157,15 @@ class TelemetryAndAuthStore {
   }
 
   // ---- Bot Management ----
-  _generateToken(platform) {
-    const prefix = String(platform || 'bot').slice(0, 4).toLowerCase();
-    const raw = randomBytes(20).toString('base64url');
-    return `cs_${prefix}_${raw}`;
+  _generateToken(bot) {
+    return signBotToken(bot.platform, {
+      i: bot.id,
+      n: bot.name,
+      p: bot.platform,
+      r: bot.rateLimitPerMin || 0,
+      s: bot.scopes || ['read_classroom', 'read_files'],
+      v: bot.keyVersion || 1,
+    });
   }
 
   _sanitizeBot(bot) {
@@ -193,17 +199,19 @@ class TelemetryAndAuthStore {
     const cleanPlatform = PLATFORMS.has(String(platform).toLowerCase())
       ? String(platform).toLowerCase()
       : 'custom';
-    const token = this._generateToken(cleanPlatform);
+    const cleanRate = Math.max(0, Number.parseInt(rateLimitPerMin, 10) || 0);
+    const cleanScopes = Array.isArray(scopes) && scopes.length ? scopes : ['read_classroom', 'read_files'];
     const id = `bot_${randomBytes(6).toString('hex')}`;
     const bot = {
       id,
       name: cleanName.slice(0, 60),
       platform: cleanPlatform,
-      keyHash: sha256Hex(token),
-      keyPreview: `${token.slice(0, 10)}...${token.slice(-4)}`,
+      keyVersion: 1,
+      keyHash: '',
+      keyPreview: '',
       enabled: true,
-      rateLimitPerMin: Math.max(0, Number.parseInt(rateLimitPerMin, 10) || 0),
-      scopes: Array.isArray(scopes) && scopes.length ? scopes : ['read_classroom', 'read_files'],
+      rateLimitPerMin: cleanRate,
+      scopes: cleanScopes,
       createdAt: Date.now(),
       lastUsedAt: null,
       requestCount: 0,
@@ -211,6 +219,9 @@ class TelemetryAndAuthStore {
       totalLatencyMs: 0,
       totalEstTokens: 0,
     };
+    const token = this._generateToken(bot);
+    bot.keyHash = sha256Hex(token);
+    bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
     this.state.bots.unshift(bot);
     this._schedulePersist();
     return { bot: this._sanitizeBot(bot), token };
@@ -241,7 +252,8 @@ class TelemetryAndAuthStore {
     await this.ensureLoaded();
     const bot = this.state.bots.find((b) => b.id === id);
     if (!bot) return null;
-    const token = this._generateToken(bot.platform);
+    bot.keyVersion = (bot.keyVersion || 1) + 1;
+    const token = this._generateToken(bot);
     bot.keyHash = sha256Hex(token);
     bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
     this._schedulePersist();
@@ -297,6 +309,53 @@ class TelemetryAndAuthStore {
         }
         return { authorized: true, bot: this._sanitizeBot(bot), isMaster: false };
       }
+    }
+
+    const signedBot = verifyBotToken(raw);
+    if (signedBot) {
+      const localBot = this.state.bots.find((b) => b.id === signedBot.i);
+      if (localBot) {
+        if ((localBot.keyVersion || 1) !== (signedBot.v || 1)) {
+          return { authorized: false, status: 401, error: 'invalid_credentials' };
+        }
+        if (!localBot.enabled) {
+          return {
+            authorized: false,
+            status: 403,
+            error: 'bot_disabled',
+            bot: this._sanitizeBot(localBot),
+          };
+        }
+      }
+      const effectiveBot = localBot
+        ? this._sanitizeBot(localBot)
+        : {
+            id: signedBot.i,
+            name: String(signedBot.n || 'Bot Connector'),
+            platform: String(signedBot.p || 'custom'),
+            enabled: true,
+            rateLimitPerMin: Math.max(0, Number.parseInt(signedBot.r, 10) || 0),
+            scopes: Array.isArray(signedBot.s) && signedBot.s.length ? signedBot.s : ['read_classroom', 'read_files'],
+          };
+      if (effectiveBot.rateLimitPerMin > 0) {
+        const now = Date.now();
+        const cutoff = now - 60_000;
+        const prev = (this.rateWindows.get(effectiveBot.id) || []).filter((ts) => ts > cutoff);
+        if (prev.length >= effectiveBot.rateLimitPerMin) {
+          const retryAfterSec = Math.max(1, Math.ceil((prev[0] + 60_000 - now) / 1000));
+          this.rateWindows.set(effectiveBot.id, prev);
+          return {
+            authorized: false,
+            status: 429,
+            error: 'rate_limited',
+            retryAfterSec,
+            bot: effectiveBot,
+          };
+        }
+        prev.push(now);
+        this.rateWindows.set(effectiveBot.id, prev);
+      }
+      return { authorized: true, bot: effectiveBot, isMaster: false };
     }
 
     const master = String(process.env.MCP_SECRET || '');

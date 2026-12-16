@@ -521,6 +521,10 @@ try {
 
   // Simulate serverless cold-start clearing in-memory store, then check cookie restores OAuth
   store.resetForTests();
+  const coldStartBotCall = await realFetch(`${origin}/api/courses?semester=Spring%202026`, {
+    headers: { authorization: `Bearer ${chatgptToken}` },
+  });
+  assert.equal(coldStartBotCall.status, 200);
   const sessionCheck = await (
     await realFetch(`${origin}/api/admin/session`, { headers: { cookie: `${adminCookie}; ${oauthCookie}` } })
   ).json();

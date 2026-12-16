@@ -26,12 +26,12 @@ const STATIC_ASSETS = {
   '/styles.css': {
     file: path.join(__dirname, 'public', 'styles.css'),
     mime: 'text/css; charset=utf-8',
-    cache: 'public, max-age=300',
+    cache: 'no-cache',
   },
   '/app.js': {
     file: path.join(__dirname, 'public', 'app.js'),
     mime: 'application/javascript; charset=utf-8',
-    cache: 'public, max-age=300',
+    cache: 'no-cache',
   },
 };
 
