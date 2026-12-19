@@ -21,6 +21,8 @@ import {
   readNotebookSourceData,
   testNotebookLmConnection,
 } from '../lib/notebooklm.js';
+import { buildNotebookLmExtensionZip } from '../lib/notebooklm-extension.js';
+import { parseNotebookLmAuth } from '../lib/notebooklm-js.js';
 import {
   applyCors,
   clearAdminCookieHeader,
@@ -35,7 +37,9 @@ import {
   readOAuthCookie,
   sendJson,
   sendJsonCompressed,
+  signNotebookLmSyncToken,
   verifyAdminCredentials,
+  verifyNotebookLmSyncToken,
 } from '../lib/http.js';
 import { getEnv, isCloudflareRuntime } from '../lib/runtime.js';
 import { store } from '../lib/store.js';
@@ -85,6 +89,54 @@ export default async function handler(req, res) {
   if (pathname === '/api/admin/logout' && req.method === 'POST') {
     res.setHeader('Set-Cookie', clearAdminCookieHeader());
     return sendJson(res, 200, { ok: true, authenticated: false });
+  }
+
+  // Scoped cookie auto-sync endpoint for the browser extension (X-Sync-Token OR admin session)
+  if (pathname === '/api/admin/notebooklm/sync-cookies' && req.method === 'POST') {
+    const syncHeader = String(req.headers?.['x-sync-token'] || req.headers?.['X-Sync-Token'] || '').trim();
+    const expectedVersion = await store.getNotebookLmSyncTokenVersion();
+    const validSyncToken = syncHeader && verifyNotebookLmSyncToken(syncHeader, expectedVersion);
+    const adminOk = isAdminAuthorized(req);
+    if (!validSyncToken && !adminOk) {
+      return sendJson(res, 401, {
+        error: 'invalid_sync_token',
+        message: 'Invalid or rotated Auto-Sync Key. Generate a fresh key in the ClassSync Console.',
+      });
+    }
+    if (!validSyncToken && !isSameOriginMutationAllowed(req)) {
+      return sendJson(res, 403, { error: 'csrf_blocked' });
+    }
+    try {
+      const body = await readJsonBody(req);
+      let rawAuth = '';
+      if (Array.isArray(body?.cookies)) {
+        rawAuth = JSON.stringify({ cookies: body.cookies });
+      } else if (typeof body?.authJson === 'string') {
+        rawAuth = body.authJson;
+      } else if (body?.authJson && typeof body.authJson === 'object') {
+        rawAuth = JSON.stringify(body.authJson);
+      }
+      const parsed = parseNotebookLmAuth(rawAuth);
+      await store.saveNotebookLmConfig({ mode: 'auto', authJson: rawAuth });
+      clearNotebookLmTokenCache();
+      classroomCache.clear('nlm:');
+      const test = await testNotebookLmConnection();
+      await store.updateNotebookLmHealth({ lastSyncedAt: Date.now() });
+      return sendJson(res, 200, {
+        ok: test.ok,
+        status: test.status,
+        cookieCount: parsed.cookieNames.length,
+        hasPsidts: parsed.hasPsidts,
+        notebookCount: test.notebookCount ?? null,
+        error: test.ok ? undefined : test.error,
+        notebooklm: await store.getNotebookLmStatus(),
+      });
+    } catch (e) {
+      return sendJson(res, 400, {
+        error: 'invalid_cookies',
+        message: String(e?.message || e),
+      });
+    }
   }
 
   if (!isAdminAuthorized(req)) {
@@ -266,6 +318,31 @@ export default async function handler(req, res) {
     if (pathname === '/api/admin/notebooklm/test' && req.method === 'POST') {
       const test = await testNotebookLmConnection();
       return sendJson(res, 200, { ...test, notebooklm: await store.getNotebookLmStatus() });
+    }
+
+    if (pathname === '/api/admin/notebooklm/sync-token' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const version = body?.rotate
+        ? await store.bumpNotebookLmSyncTokenVersion()
+        : await store.getNotebookLmSyncTokenVersion();
+      const token = signNotebookLmSyncToken(version);
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        version,
+        syncUrl: `${origin}/api/admin/notebooklm/sync-cookies`,
+      });
+    }
+
+    if (pathname === '/api/admin/notebooklm/extension.zip' && req.method === 'GET') {
+      const zipBytes = buildNotebookLmExtensionZip({ defaultHubUrl: origin });
+      res.statusCode = 200;
+      res.setHeader('content-type', 'application/zip');
+      res.setHeader('content-disposition', 'attachment; filename="classsync-notebooklm-autosync.zip"');
+      res.setHeader('cache-control', 'no-store');
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.end(Buffer.from(zipBytes));
+      return;
     }
 
     if (pathname === '/api/admin/notebooklm/disconnect' && req.method === 'POST') {

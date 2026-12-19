@@ -66,7 +66,14 @@ function ensureConfiguredError(cfg) {
 
 async function dispatchJsClient(routePath, { method = 'GET', body = null, rawResponse = false } = {}, cfg) {
   const baseUrl = getEnv('NOTEBOOKLM_BASE_URL') || 'https://notebooklm.google.com';
-  const client = createNotebookLmJsClient({ authJson: cfg.authJson, baseUrl });
+  const client = createNotebookLmJsClient({
+    authJson: cfg.authJson,
+    baseUrl,
+    onCookiesRotated: async (updatedAuthJson) => {
+      await store.saveNotebookLmConfig({ authJson: updatedAuthJson });
+      await store.updateNotebookLmHealth({ lastRotatedAt: Date.now() });
+    },
+  });
   const upperMethod = method.toUpperCase();
 
   try {

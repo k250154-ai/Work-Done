@@ -969,6 +969,103 @@ try {
   assert.equal(jsEdgeHealth.runtime, 'cloudflare-workers');
   assert.equal(jsEdgeHealth.notebooklmMode, 'js');
 
+  // 11. Vercel rewrite fix (?__path=...), RotateCookies auto-keepalive, & Auto-Sync Extension
+  const vercelSession = await realFetch(`${origin}/api/index?__path=/api/admin/session`);
+  assert.equal(vercelSession.status, 200);
+  const vercelSessionJson = await vercelSession.json();
+  assert.equal(vercelSessionJson.authRequired, true);
+
+  const vercelFav = await realFetch(`${origin}/api/index?__path=/favicon.svg`);
+  assert.equal(vercelFav.status, 200);
+  assert.match(vercelFav.headers.get('content-type') || '', /image\/svg\+xml/);
+
+  // Test automatic RotateCookies healing + onCookiesRotated persistence
+  clearNotebookLmTokenCache();
+  let rotatedPersistedJson = '';
+  let homeHits = 0;
+  const mockRotateFetch = async (urlStr, init = {}) => {
+    const u = new URL(urlStr);
+    if (u.hostname === 'accounts.google.com' && u.pathname === '/RotateCookies') {
+      assert.equal(init.method, 'POST');
+      assert.equal(init.body, '[000,"-0000000000000000000"]');
+      const h = new Headers();
+      h.append('set-cookie', '__Secure-1PSIDTS=FRESH_ROTATED_TS_999; Path=/; Secure; HttpOnly');
+      return new Response('["identity.hfcr",600]', { status: 200, headers: h });
+    }
+    if (u.pathname === '/') {
+      homeHits += 1;
+      const cookieHdr = new Headers(init.headers).get('cookie') || '';
+      if (!cookieHdr.includes('FRESH_ROTATED_TS_999')) {
+        return { ok: true, status: 200, url: 'https://accounts.google.com/v3/signin/identifier', text: async () => '' };
+      }
+      return new Response('<script>WIZ_global_data={"SNlM0e":"HEALED_CSRF","FdrFJe":"111","cfb2h":"bl_ok"};</script>', { status: 200 });
+    }
+    throw new Error(`Unexpected mockRotateFetch URL: ${urlStr}`);
+  };
+  const healingClient = createNotebookLmJsClient({
+    authJson: JSON.stringify({ cookies: [{ name: 'SID', value: 'KEEP_SID', domain: '.google.com' }] }),
+    fetchImpl: mockRotateFetch,
+    onCookiesRotated: async (updated) => {
+      rotatedPersistedJson = updated;
+    },
+  });
+  const healedHealth = await healingClient.healthCheck();
+  assert.equal(healedHealth.ok, true);
+  assert.equal(healedHealth.hasPsidts, true);
+  assert.ok(rotatedPersistedJson.includes('FRESH_ROTATED_TS_999'));
+  assert.ok(homeHits >= 1);
+
+  // Test extension.zip endpoint + scoped sync-token mint/rotate/enforcement
+  const unauthZip = await realFetch(`${origin}/api/admin/notebooklm/extension.zip`);
+  assert.equal(unauthZip.status, 401);
+  const authZip = await realFetch(`${origin}/api/admin/notebooklm/extension.zip`, {
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(authZip.status, 200);
+  assert.equal(authZip.headers.get('content-type'), 'application/zip');
+  const zipBuf = new Uint8Array(await authZip.arrayBuffer());
+  assert.equal(zipBuf[0], 0x50); // 'P'
+  assert.equal(zipBuf[1], 0x4b); // 'K'
+
+  const tok1 = await (
+    await realFetch(`${origin}/api/admin/notebooklm/sync-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ rotate: false }),
+    })
+  ).json();
+  assert.ok(tok1.token.startsWith('cs_nlmsync_'));
+
+  // Sync token must NOT grant access to general admin endpoints
+  const syncDeniedBots = await realFetch(`${origin}/api/admin/bots`, {
+    headers: { 'x-sync-token': tok1.token },
+  });
+  assert.equal(syncDeniedBots.status, 401);
+
+  // Rotate token -> old token stops working on sync-cookies
+  const tok2 = await (
+    await realFetch(`${origin}/api/admin/notebooklm/sync-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ rotate: true }),
+    })
+  ).json();
+  assert.notEqual(tok1.token, tok2.token);
+  const revokedSync = await realFetch(`${origin}/api/admin/notebooklm/sync-cookies`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-sync-token': tok1.token },
+    body: JSON.stringify({ cookies: [{ name: 'SID', value: 'S1', domain: '.google.com' }] }),
+  });
+  assert.equal(revokedSync.status, 401);
+
+  // Valid rotated sync token rejects invalid cookies with 400 (not 401)
+  const badCookiesSync = await realFetch(`${origin}/api/admin/notebooklm/sync-cookies`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-sync-token': tok2.token },
+    body: JSON.stringify({ cookies: [{ name: 'IRRELEVANT', value: '1', domain: '.google.com' }] }),
+  });
+  assert.equal(badCookiesSync.status, 400);
+
   console.log('PASS');
 } finally {
   srv.closeAllConnections();

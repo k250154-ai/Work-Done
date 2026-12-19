@@ -32,7 +32,7 @@ export function applyCors(req, res) {
   res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'access-control-allow-headers',
-    'Content-Type, Authorization, X-API-Key, X-Admin-Key, X-Client-Name, Mcp-Session-Id, Mcp-Protocol-Version'
+    'Content-Type, Authorization, X-API-Key, X-Admin-Key, X-Sync-Token, X-Client-Name, Mcp-Session-Id, Mcp-Protocol-Version'
   );
   res.setHeader('access-control-expose-headers', 'Mcp-Session-Id, X-Cache, X-Latency-Ms');
   if (req.method === 'OPTIONS') {
@@ -217,7 +217,7 @@ export function isSameOriginMutationAllowed(req) {
   const method = String(req.method || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   // Scripted header-authenticated requests aren't vulnerable to browser CSRF
-  if (req.headers?.['x-admin-key'] || req.headers?.authorization || req.headers?.['x-requested-with']) {
+  if (req.headers?.['x-admin-key'] || req.headers?.['x-sync-token'] || req.headers?.authorization || req.headers?.['x-requested-with']) {
     return true;
   }
   const reqOrigin = req.headers?.origin;
@@ -369,5 +369,27 @@ export function verifyBotToken(token) {
     return payload;
   } catch {
     return null;
+  }
+}
+
+export function signNotebookLmSyncToken(version = 1) {
+  const b64 = Buffer.from(JSON.stringify({ s: 'nlm_sync', v: version, iat: Date.now() }), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getAdminSecret()).update(`cs_nlmsync.${b64}`).digest('base64url');
+  return `cs_nlmsync_${b64}.${sig}`;
+}
+
+export function verifyNotebookLmSyncToken(token, expectedVersion = 1) {
+  if (!token || typeof token !== 'string') return false;
+  const m = /^cs_nlmsync_([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token.trim());
+  if (!m) return false;
+  const [, b64, sig] = m;
+  const expectedSig = createHmac('sha256', getAdminSecret()).update(`cs_nlmsync.${b64}`).digest('base64url');
+  if (!safeEqualString(sig, expectedSig)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (payload?.s !== 'nlm_sync') return false;
+    return Number(payload.v || 1) === Number(expectedVersion || 1);
+  } catch {
+    return false;
   }
 }

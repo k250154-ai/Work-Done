@@ -127,11 +127,38 @@ async function parseJsonIfPresent(req) {
   }
 }
 
+function normalizeIncomingUrl(req) {
+  const rawUrl = req.url || '/';
+  const parsed = new URL(rawUrl, 'http://localhost');
+  const rewrittenPath = parsed.searchParams.get('__path');
+  const headerPath =
+    req.headers?.['x-vercel-original-path'] ||
+    req.headers?.['x-invoke-path'] ||
+    '';
+
+  let pathname = parsed.pathname;
+  if (typeof rewrittenPath === 'string' && rewrittenPath.startsWith('/')) {
+    pathname = rewrittenPath.replace(/\/{2,}/g, '/') || '/';
+    parsed.searchParams.delete('__path');
+  } else if (
+    (pathname === '/api/index' || pathname === '/api/index.js') &&
+    typeof headerPath === 'string' &&
+    headerPath.startsWith('/')
+  ) {
+    pathname = headerPath.split('?')[0] || '/';
+  }
+
+  // Strip Vercel's internal rewrite marker from downstream handlers and req.query
+  const cleanSearch = parsed.searchParams.toString();
+  const normalizedUrl = `${pathname}${cleanSearch ? `?${cleanSearch}` : ''}`;
+  req.url = normalizedUrl;
+  req.query = Object.fromEntries(parsed.searchParams);
+  return { pathname, searchParams: parsed.searchParams };
+}
+
 export default async function handler(req, res) {
   try {
-    const url = new URL(req.url || '/', 'http://localhost');
-    const pathname = url.pathname;
-    if (!req.query) req.query = Object.fromEntries(url.searchParams);
+    const { pathname } = normalizeIncomingUrl(req);
 
     const dl = matchArtifactDownload(pathname);
     if (dl && (req.method || 'GET').toUpperCase() === 'GET') {

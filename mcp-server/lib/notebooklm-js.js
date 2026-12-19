@@ -15,6 +15,9 @@ const DEFAULT_BL = 'boq_labs-tailwind-frontend_20260401.00_p0';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
 const TOKEN_TTL_MS = 15 * 60_000;
+const ROTATE_COOKIES_URL = 'https://accounts.google.com/RotateCookies';
+const ROTATE_COOKIES_BODY = '[000,"-0000000000000000000"]';
+const ROTATE_INTERVAL_MS = 10 * 60_000;
 
 export const RPC_IDS = Object.freeze({
   LIST_NOTEBOOKS: 'wXbhsf',
@@ -106,6 +109,7 @@ const TRUSTED_MEDIA_HOST_SUFFIXES = [
 ];
 
 const tokenCache = new Map(); // fingerprint -> { csrfToken, sessionId, buildLabel, fetchedAt }
+const rotateState = new Map(); // fingerprint -> { lastAttemptAt, updatedCookies: Map }
 
 export class NotebookLmAuthError extends Error {
   constructor(message) {
@@ -172,25 +176,48 @@ function cookieDomainPriority(domain, targetHost) {
   return 0;
 }
 
+function extractSetCookiePairs(headers) {
+  const out = [];
+  if (!headers) return out;
+  const rawList = typeof headers.getSetCookie === 'function'
+    ? headers.getSetCookie()
+    : headers.get?.('set-cookie')
+      ? [headers.get('set-cookie')]
+      : [];
+  for (const line of rawList) {
+    const first = String(line || '').split(';')[0];
+    const eq = first.indexOf('=');
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    const value = first.slice(eq + 1).trim();
+    if (name && value) out.push({ name, value });
+  }
+  return out;
+}
+
 /**
  * Parse Playwright storage_state.json, cookie array, flat object, or raw Cookie header.
- * Never echoes raw cookie values in thrown errors.
+ * Keeps both app-host cookies (notebooklm.google.com) and accounts.google.com cookies
+ * so RotateCookies keep-alive works cleanly. Never echoes raw cookie values in errors.
  */
 export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com') {
   const raw = String(rawAuth || '').trim();
   if (!raw) {
     throw new NotebookLmAuthError(
-      'NOTEBOOKLM_AUTH_JSON is empty. Paste Playwright storage_state.json from `notebooklm login`.'
+      'NOTEBOOKLM_AUTH_JSON is empty. Connect the Auto-Sync extension or paste storage_state.json.'
     );
   }
 
   const jar = new Map(); // name -> { value, priority }
-  const setCookie = (name, value, priority = 2) => {
+  const accountsJar = new Map(); // name -> { value, priority }
+  const rawEntries = [];
+
+  const setMap = (map, name, value, priority = 2) => {
     const k = String(name || '').trim();
     if (!k || value === undefined || value === null) return;
-    const prev = jar.get(k);
+    const prev = map.get(k);
     if (!prev || priority >= prev.priority) {
-      jar.set(k, { value: String(value), priority });
+      map.set(k, { value: String(value), priority });
     }
   };
 
@@ -214,14 +241,18 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
         if (!c || typeof c !== 'object' || !c.name) continue;
         const exp = Number(c.expires);
         if (Number.isFinite(exp) && exp > 0 && exp < nowSec) continue;
-        const prio = cookieDomainPriority(c.domain, targetHost);
-        if (prio <= 0) continue;
-        setCookie(c.name, c.value, prio);
+        const appPrio = cookieDomainPriority(c.domain, targetHost);
+        const accPrio = cookieDomainPriority(c.domain, 'accounts.google.com');
+        if (appPrio > 0) setMap(jar, c.name, c.value, appPrio);
+        if (accPrio > 0) setMap(accountsJar, c.name, c.value, accPrio);
+        if (appPrio > 0 || accPrio > 0) rawEntries.push({ ...c });
       }
     } else if (parsed && typeof parsed === 'object') {
       for (const [k, v] of Object.entries(parsed)) {
         if (typeof v === 'string' || typeof v === 'number') {
-          setCookie(k, v, 2);
+          setMap(jar, k, v, 2);
+          setMap(accountsJar, k, v, 2);
+          rawEntries.push({ name: k, value: String(v), domain: '.google.com', path: '/', expires: -1 });
         }
       }
     }
@@ -231,7 +262,11 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
     for (const part of headerVal.split(';')) {
       const eq = part.indexOf('=');
       if (eq <= 0) continue;
-      setCookie(part.slice(0, eq), part.slice(eq + 1), 2);
+      const k = part.slice(0, eq).trim();
+      const v = part.slice(eq + 1).trim();
+      setMap(jar, k, v, 2);
+      setMap(accountsJar, k, v, 2);
+      rawEntries.push({ name: k, value: v, domain: '.google.com', path: '/', expires: -1 });
     }
   }
 
@@ -242,16 +277,24 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
   }
   if (!jar.has('SID') && !jar.has('__Secure-1PSID') && !jar.has('__Secure-3PSID')) {
     throw new NotebookLmAuthError(
-      'Missing required Google session cookie (SID). Re-export storage_state.json after signing into NotebookLM.'
+      'Missing required Google session cookie (SID). Re-sync via the browser extension after signing into NotebookLM.'
     );
   }
 
-  const cookieHeader = Array.from(jar.entries())
-    .map(([k, { value }]) => `${k}=${value}`)
-    .join('; ');
+  const formatJar = (map) =>
+    Array.from(map.entries())
+      .map(([k, { value }]) => `${k}=${value}`)
+      .join('; ');
+
+  const cookieHeader = formatJar(jar);
   return {
+    jar,
+    accountsJar,
+    rawEntries,
     cookieHeader,
+    accountsCookieHeader: formatJar(accountsJar),
     cookieNames: Array.from(jar.keys()),
+    hasPsidts: jar.has('__Secure-1PSIDTS') || jar.has('__Secure-3PSIDTS'),
     fingerprint: fastHash(cookieHeader),
   };
 }
@@ -653,6 +696,7 @@ function parseStreamingChatResponse(rawText) {
 
 export function clearNotebookLmTokenCache() {
   tokenCache.clear();
+  rotateState.clear();
 }
 
 export function createNotebookLmJsClient({
@@ -661,11 +705,29 @@ export function createNotebookLmJsClient({
   fetchImpl = globalThis.fetch,
   language = 'en',
   timeoutMs = 45_000,
+  autoRotate = true,
+  onCookiesRotated = null,
 } = {}) {
   const origin = normalizeBaseUrl(baseUrl);
   const host = new URL(origin).hostname;
   const auth = parseNotebookLmAuth(authJson, host);
   let reqCounter = 100000 + Math.floor(Math.random() * 800000);
+
+  // Apply any previously rotated freshness cookies (e.g., __Secure-1PSIDTS) in memory
+  const savedRotate = rotateState.get(auth.fingerprint);
+  if (savedRotate?.updatedCookies?.size) {
+    for (const [k, v] of savedRotate.updatedCookies.entries()) {
+      auth.jar.set(k, { value: v, priority: 5 });
+      auth.accountsJar.set(k, { value: v, priority: 5 });
+    }
+    auth.cookieHeader = Array.from(auth.jar.entries())
+      .map(([k, { value }]) => `${k}=${value}`)
+      .join('; ');
+    auth.accountsCookieHeader = Array.from(auth.accountsJar.entries())
+      .map(([k, { value }]) => `${k}=${value}`)
+      .join('; ');
+    auth.hasPsidts = auth.jar.has('__Secure-1PSIDTS') || auth.jar.has('__Secure-3PSIDTS');
+  }
 
   const nextReqId = () => {
     reqCounter += 100000;
@@ -682,13 +744,87 @@ export function createNotebookLmJsClient({
     }
   }
 
+  async function rotateCookies({ force = false } = {}) {
+    if (!autoRotate) return false;
+    const isRealGoogle = host === 'notebooklm.google.com' || host.endsWith('.google.com');
+    if (!isRealGoogle && !force) return false;
+    const st = rotateState.get(auth.fingerprint) || { lastAttemptAt: 0, updatedCookies: new Map() };
+    if (!force && Date.now() - st.lastAttemptAt < ROTATE_INTERVAL_MS) return false;
+    st.lastAttemptAt = Date.now();
+    rotateState.set(auth.fingerprint, st);
+
+    try {
+      const res = await doFetch(ROTATE_COOKIES_URL, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: {
+          Cookie: auth.accountsCookieHeader || auth.cookieHeader,
+          'Content-Type': 'application/json',
+          Origin: 'https://accounts.google.com',
+          'User-Agent': DEFAULT_USER_AGENT,
+        },
+        body: ROTATE_COOKIES_BODY,
+      }, 15_000);
+      if (!res.ok) return false;
+
+      const rotated = extractSetCookiePairs(res.headers);
+      if (!rotated.length) return false;
+
+      for (const { name, value } of rotated) {
+        st.updatedCookies.set(name, value);
+        auth.jar.set(name, { value, priority: 5 });
+        auth.accountsJar.set(name, { value, priority: 5 });
+        const existing = auth.rawEntries.find((e) => e.name === name && (!e.domain || String(e.domain).includes('google.com')));
+        if (existing) {
+          existing.value = value;
+          existing.expires = -1;
+        } else {
+          auth.rawEntries.push({
+            name,
+            value,
+            domain: '.google.com',
+            path: '/',
+            secure: true,
+            httpOnly: true,
+            expires: -1,
+          });
+        }
+      }
+      auth.cookieHeader = Array.from(auth.jar.entries())
+        .map(([k, { value }]) => `${k}=${value}`)
+        .join('; ');
+      auth.accountsCookieHeader = Array.from(auth.accountsJar.entries())
+        .map(([k, { value }]) => `${k}=${value}`)
+        .join('; ');
+      auth.hasPsidts = auth.jar.has('__Secure-1PSIDTS') || auth.jar.has('__Secure-3PSIDTS');
+
+      if (typeof onCookiesRotated === 'function') {
+        try {
+          await onCookiesRotated(JSON.stringify({ cookies: auth.rawEntries }));
+        } catch {
+          // non-fatal persistence failure
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function fetchTokens({ forceRefresh = false } = {}) {
     const cached = tokenCache.get(auth.fingerprint);
     if (!forceRefresh && cached && Date.now() - cached.fetchedAt < TOKEN_TTL_MS) {
       return cached;
     }
 
-    const res = await doFetch(`${origin}/`, {
+    // Proactively keep __Secure-1PSIDTS fresh via Google's RotateCookies endpoint
+    if (!auth.hasPsidts || forceRefresh) {
+      await rotateCookies({ force: false });
+    } else {
+      await rotateCookies({ force: false });
+    }
+
+    let res = await doFetch(`${origin}/`, {
       method: 'GET',
       redirect: 'follow',
       headers: {
@@ -699,10 +835,27 @@ export function createNotebookLmJsClient({
       },
     }, 25_000);
 
+    // One automatic recovery attempt via RotateCookies if redirected to login
+    if (isAuthRedirectUrl(res.url) && autoRotate) {
+      const healed = await rotateCookies({ force: true });
+      if (healed) {
+        res = await doFetch(`${origin}/`, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            Cookie: auth.cookieHeader,
+            'User-Agent': DEFAULT_USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': `${language},en;q=0.9`,
+          },
+        }, 25_000);
+      }
+    }
+
     if (isAuthRedirectUrl(res.url)) {
       tokenCache.delete(auth.fingerprint);
       throw new NotebookLmAuthError(
-        'Google redirected to sign-in — refresh NOTEBOOKLM_AUTH_JSON via `notebooklm login` or browser cookie export.'
+        'Google redirected to sign-in — open NotebookLM in your browser with Auto-Sync enabled (or refresh NOTEBOOKLM_AUTH_JSON).'
       );
     }
     if (!res.ok) {
@@ -785,6 +938,7 @@ export function createNotebookLmJsClient({
   }
 
   return {
+    rotateCookies,
     async healthCheck() {
       const tokens = await fetchTokens();
       return {
@@ -793,6 +947,7 @@ export function createNotebookLmJsClient({
         runtime: 'notebooklm-js',
         hasBuildLabel: Boolean(tokens.buildLabel),
         cookieCount: auth.cookieNames.length,
+        hasPsidts: auth.hasPsidts,
       };
     },
 

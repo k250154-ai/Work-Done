@@ -532,10 +532,25 @@
           <button id="close-nlm-modal" class="btn btn-ghost btn-sm">Close</button>
         </div>
         <div class="modal-body stack-sm">
-          <div class="work-card">
-            <p class="muted" style="font-size:12px;">
-              <strong>Built-in pure JS engine</strong> — works directly on <strong>Vercel</strong>, <strong>Cloudflare Workers</strong>, and <strong>Node.js</strong> with zero Python bridge. Just paste your NotebookLM <code>storage_state.json</code> cookies (or set <code>NOTEBOOKLM_AUTH_JSON</code>). External <code>notebooklm-py</code> bridge options remain available below.
+          <div class="work-card stack-sm" style="border-color: rgba(153, 217, 140, 0.35);">
+            <div class="row between gap-xs wrap">
+              <strong style="font-size:13px;">Automatic Sync (Zero Python · Zero Copy-Paste)</strong>
+              <span class="badge badge-ok" style="font-size:10px;">Recommended</span>
+            </div>
+            <p class="muted" style="font-size:12px; margin:0;">
+              Once connected, the server automatically rotates <code>__Secure-1PSIDTS</code> via Google's <code>RotateCookies</code> endpoint. Install the tiny Chrome/Edge Auto-Sync extension once to keep your cookies synced automatically in the background:
             </p>
+            <ol class="muted" style="font-size:12px; margin:0; padding-left:18px; line-height:1.5;">
+              <li>Download &amp; unzip the extension below (pre-filled with this Hub URL).</li>
+              <li>Open <code>chrome://extensions</code> → enable Developer mode → <strong>Load unpacked</strong>.</li>
+              <li>Click the extension icon, paste your Auto-Sync Key, and hit <strong>Save &amp; Sync Now</strong>.</li>
+            </ol>
+            <div class="row gap-xs wrap">
+              <a id="nlm-download-ext-btn" class="btn btn-primary btn-sm" href="/api/admin/notebooklm/extension.zip" download="classsync-notebooklm-autosync.zip">Download Auto-Sync Extension (.zip)</a>
+              <button id="nlm-copy-sync-key-btn" type="button" class="btn btn-ghost btn-sm">Copy Auto-Sync Key</button>
+              <button id="nlm-rotate-sync-key-btn" type="button" class="btn btn-ghost btn-sm">Rotate Key</button>
+            </div>
+            <p id="nlm-sync-meta" class="muted mono" style="font-size:11px; margin:0;"></p>
           </div>
           <form id="nlm-config-form" class="stack-sm">
             <label class="field">
@@ -549,8 +564,8 @@
               </select>
             </label>
             <label class="field">
-              <span>NotebookLM Session Cookies (<code>NOTEBOOKLM_AUTH_JSON</code> — stored server-side only)</span>
-              <textarea id="nlm-auth-json-input" class="mono" rows="4" placeholder='Paste Playwright storage_state.json (from `notebooklm login`) or Cookie header. Never returned to the browser.'></textarea>
+              <span>Manual Fallback: NotebookLM Session Cookies (<code>NOTEBOOKLM_AUTH_JSON</code>)</span>
+              <textarea id="nlm-auth-json-input" class="mono" rows="3" placeholder='Optional — filled automatically by Auto-Sync extension. Never returned to browser.'></textarea>
             </label>
             <label class="field">
               <span>Optional External Bridge HTTPS URL</span>
@@ -563,11 +578,11 @@
             <div class="row between gap-xs wrap">
               <div class="row gap-xs">
                 <button id="nlm-test-btn" type="button" class="btn btn-ghost btn-sm">Test Connection</button>
-                <button id="nlm-copy-env-btn" type="button" class="btn btn-ghost btn-sm">Copy Wrangler Cmds</button>
+                <button id="nlm-copy-env-btn" type="button" class="btn btn-ghost btn-sm">Copy Deploy Cmds</button>
               </div>
               <div class="row gap-xs">
                 <button id="nlm-disconnect-btn" type="button" class="btn btn-danger-ghost btn-sm">Disconnect</button>
-                <button type="submit" class="btn btn-primary btn-sm">Save Bridge</button>
+                <button type="submit" class="btn btn-primary btn-sm">Save</button>
               </div>
             </div>
           </form>

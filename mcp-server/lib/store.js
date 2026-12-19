@@ -38,6 +38,9 @@ const DEFAULT_STATE = () => ({
     runtimeLabel: '',
     lastStatus: 'unconfigured',
     lastCheckedAt: null,
+    lastSyncedAt: null,
+    lastRotatedAt: null,
+    syncTokenVersion: 1,
     notebookCount: null,
   },
   totals: {
@@ -832,7 +835,7 @@ class TelemetryAndAuthStore {
     this._schedulePersist(true);
   }
 
-  async updateNotebookLmHealth({ status, runtimeLabel, notebookCount } = {}) {
+  async updateNotebookLmHealth({ status, runtimeLabel, notebookCount, lastSyncedAt, lastRotatedAt } = {}) {
     await this.ensureLoaded();
     const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
     this.state.notebooklm = {
@@ -840,9 +843,25 @@ class TelemetryAndAuthStore {
       lastStatus: status || prev.lastStatus || 'unconfigured',
       runtimeLabel: runtimeLabel !== undefined ? String(runtimeLabel || '') : prev.runtimeLabel,
       notebookCount: typeof notebookCount === 'number' ? notebookCount : prev.notebookCount,
+      lastSyncedAt: typeof lastSyncedAt === 'number' ? lastSyncedAt : prev.lastSyncedAt || null,
+      lastRotatedAt: typeof lastRotatedAt === 'number' ? lastRotatedAt : prev.lastRotatedAt || null,
       lastCheckedAt: Date.now(),
     };
     this._schedulePersist();
+  }
+
+  async getNotebookLmSyncTokenVersion() {
+    await this.ensureLoaded();
+    return Number(this.state.notebooklm?.syncTokenVersion || 1);
+  }
+
+  async bumpNotebookLmSyncTokenVersion() {
+    await this.ensureLoaded();
+    const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
+    const next = Number(prev.syncTokenVersion || 1) + 1;
+    this.state.notebooklm = { ...prev, syncTokenVersion: next };
+    this._schedulePersist(true);
+    return next;
   }
 
   async clearNotebookLmConfig() {
@@ -938,6 +957,8 @@ class TelemetryAndAuthStore {
       runtimeLabel: cfg.runtimeLabel || defaultRuntime,
       notebookCount: cfg.notebookCount,
       lastCheckedAt: cfg.lastCheckedAt,
+      lastSyncedAt: this.state.notebooklm?.lastSyncedAt || null,
+      lastRotatedAt: this.state.notebooklm?.lastRotatedAt || null,
       envSynced: Boolean(getEnv('NOTEBOOKLM_AUTH_JSON') || getEnv('NOTEBOOKLM_BRIDGE_URL') || cfg.hasServiceBinding),
       cloudflareRuntime: isCloudflareRuntime(),
     };

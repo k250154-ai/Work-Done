@@ -336,6 +336,13 @@ function openNlmModal() {
   $('nlm-modal-sub').textContent = nlm.configured
     ? `Active: ${nlm.transport} · Status: ${nlm.status}${nlm.hasServiceBinding ? ' · Service Binding detected' : ''}`
     : 'Not configured yet';
+  const metaEl = $('nlm-sync-meta');
+  if (metaEl) {
+    const parts = [];
+    if (nlm.lastSyncedAt) parts.push(`Last synced: ${new Date(nlm.lastSyncedAt).toLocaleString()}`);
+    if (nlm.lastRotatedAt) parts.push(`Last auto-rotated: ${new Date(nlm.lastRotatedAt).toLocaleString()}`);
+    metaEl.textContent = parts.length ? parts.join(' · ') : 'Auto-sync not run yet.';
+  }
   $('nlm-modal').classList.remove('hidden');
 }
 
@@ -396,11 +403,37 @@ $('nlm-test-btn').addEventListener('click', async () => {
   }
 });
 
+$('nlm-copy-sync-key-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/admin/notebooklm/sync-token', {
+      method: 'POST',
+      body: JSON.stringify({ rotate: false }),
+    });
+    await navigator.clipboard.writeText(res.token);
+    toast('Copied Auto-Sync Key — paste it into the browser extension');
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$('nlm-rotate-sync-key-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/admin/notebooklm/sync-token', {
+      method: 'POST',
+      body: JSON.stringify({ rotate: true }),
+    });
+    await navigator.clipboard.writeText(res.token);
+    toast('Rotated Auto-Sync Key (old extension tokens revoked) and copied');
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
 $('nlm-copy-env-btn').addEventListener('click', async () => {
   try {
     const res = await api('/api/admin/notebooklm/env-export');
     await navigator.clipboard.writeText(res.wranglerCommands || res.envText);
-    toast('Copied Cloudflare wrangler secret commands');
+    toast('Copied Vercel & Cloudflare deploy commands');
   } catch (err) {
     toast(err.message);
   }
