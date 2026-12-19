@@ -71,7 +71,7 @@ async function dispatchJsClient(routePath, { method = 'GET', body = null, rawRes
     cfg.baseUrl ||
     getEnv('NOTEBOOKLM_BASE_URL') ||
     detectNotebookBaseUrlCandidates(cfg.authJson, { seedOrigin: seedTokens?.origin || '' })[0] ||
-    'https://notebooklm.google.com';
+    'https://notebook.google.com';
   const client = createNotebookLmJsClient({
     authJson: cfg.authJson,
     baseUrl,
@@ -318,6 +318,7 @@ export async function testNotebookLmConnection({ authJsonOverride = '', seedToke
       seedOrigin: seedTokens?.origin || '',
     });
     let lastError = '';
+    const errors = [];
     for (const candidateBase of candidates) {
       try {
         const health = await bridgeFetch('/health', {
@@ -359,15 +360,18 @@ export async function testNotebookLmConnection({ authJsonOverride = '', seedToke
           };
         }
         lastError = listError || `Authentication failed on ${candidateBase}.`;
+        errors.push(lastError);
       } catch (err) {
         lastError = String(err?.message || err);
+        errors.push(lastError);
       }
     }
-    const status = /auth|cookie|401|403|csrf|snlm0e|unsupported|sign-in/i.test(lastError) ? 'auth_expired' : 'unreachable';
+    const combinedError = errors[0] || lastError || 'Could not connect to Gemini Notebook.';
+    const status = /auth|cookie|401|403|csrf|snlm0e|unsupported|sign-in/i.test(combinedError) ? 'auth_expired' : 'unreachable';
     if (persistHealth) {
       await store.updateNotebookLmHealth({ status });
     }
-    return { ok: false, status, error: lastError || 'Could not connect to NotebookLM / Gemini Notebook.' };
+    return { ok: false, status, error: combinedError };
   }
 
   try {

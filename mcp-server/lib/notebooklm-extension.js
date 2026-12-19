@@ -14,7 +14,7 @@ export function buildNotebookLmExtensionFiles({ defaultHubUrl = '' } = {}) {
   const manifest = {
     manifest_version: 3,
     name: 'ClassSync NotebookLM Auto-Sync',
-    version: '1.0.0',
+    version: '1.2.0',
     description:
       'Automatically keeps your ClassSync Hub connected to Google NotebookLM by syncing session cookies securely in the background.',
     permissions: ['cookies', 'storage', 'alarms'],
@@ -86,7 +86,11 @@ function extractWiz(html, key) {
 }
 
 async function extractBrowserPageTokens() {
-  const hosts = ['https://notebook.google.com/', 'https://notebooklm.google.com/'];
+  const hosts = [
+    'https://notebook.google.com/',
+    'https://notebook.google.com/?authuser=0',
+    'https://notebooklm.google.com/',
+  ];
   for (const url of hosts) {
     try {
       const res = await fetch(url, {
@@ -175,6 +179,11 @@ async function syncNow(reason = 'manual') {
       payload.pageTokens = pageTokens;
     }
 
+    const hasOsidNb = cookies.some((c) => (c.name === 'OSID' || c.name === '__Secure-OSID') && String(c.domain || '').includes('notebook.google.com'));
+    const hasPsidts = cookies.some((c) => c.name === '__Secure-1PSIDTS' || c.name === '__Secure-3PSIDTS');
+    const hasLsid = cookies.some((c) => c.name === 'LSID' || c.name === '__Host-1PLSID' || c.name === '__Host-3PLSID');
+    const diag = \`[v1.2.0 tok=\${pageTokens && pageTokens.csrfToken ? 'ok' : 'miss'} osid_nb=\${hasOsidNb ? 'y' : 'n'} psidts=\${hasPsidts ? 'y' : 'n'} lsid=\${hasLsid ? 'y' : 'n'} n=\${cookies.length}]\`;
+
     const res = await fetch(\`\${hubUrl}/api/admin/notebooklm/sync-cookies\`, {
       method: 'POST',
       headers: {
@@ -185,7 +194,7 @@ async function syncNow(reason = 'manual') {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data.message || data.error || \`HTTP \${res.status}\`;
+      const msg = \`\${data.message || data.error || ('HTTP ' + res.status)} \${diag}\`;
       await chrome.storage.local.set({ lastStatus: 'error', lastMessage: msg, lastSyncAt: Date.now() });
       return { ok: false, error: msg };
     }
@@ -194,7 +203,7 @@ async function syncNow(reason = 'manual') {
       ? (data.notebookCount !== null && data.notebookCount !== undefined
           ? \`Synced \${data.cookieCount || cookies.length} cookies (\${data.notebookCount} notebooks)\`
           : \`Synced \${data.cookieCount || cookies.length} cookies\`)
-      : (data.error || data.message || 'Sync verification failed.');
+      : \`\${data.error || data.message || 'Sync verification failed.'} \${diag}\`;
     await chrome.storage.local.set({
       lastStatus: data.ok ? 'connected' : 'error',
       lastMessage: msg,
@@ -202,7 +211,7 @@ async function syncNow(reason = 'manual') {
     });
     return { ok: Boolean(data.ok), ...data, message: msg };
   } catch (err) {
-    const msg = String(err?.message || err);
+    const msg = \`\${String(err?.message || err)} [v1.2.0]\`;
     await chrome.storage.local.set({ lastStatus: 'error', lastMessage: msg, lastSyncAt: Date.now() });
     return { ok: false, error: msg };
   }
@@ -260,6 +269,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     body { width: 320px; margin: 0; padding: 14px; background: #0c110d; color: #e7efe8; }
     h1 { font-size: 14px; margin: 0 0 4px; display: flex; align-items: center; gap: 6px; }
     .dot { width: 8px; height: 8px; border-radius: 99px; background: #99d98c; display: inline-block; }
+    .ver { margin-left: auto; font-size: 10px; font-weight: 500; color: #99d98c; border: 1px solid #2a392d; background: #141c16; padding: 1px 6px; border-radius: 99px; }
     .muted { color: #90a194; font-size: 11px; margin: 0 0 12px; }
     label { display: block; font-size: 11px; color: #b5c4b8; margin-bottom: 8px; }
     input[type="text"], input[type="url"], input[type="password"] {
@@ -278,8 +288,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1><span class="dot"></span> ClassSync Auto-Sync</h1>
-  <p class="muted">Syncs live Google NotebookLM cookies to your Hub automatically every 30 min and when cookies rotate.</p>
+  <h1><span class="dot"></span> ClassSync Auto-Sync <span class="ver">v1.2.0</span></h1>
+  <p class="muted">Syncs live Gemini Notebook / NotebookLM cookies to your Hub automatically every 30 min.</p>
   <label>
     ClassSync Hub URL
     <input id="hubUrl" type="url" placeholder="https://your-app.vercel.app" />

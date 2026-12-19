@@ -10,10 +10,10 @@
  *   - Resumable upload:  /upload/_/?authuser=0 (Scotty protocol)
  */
 
-const DEFAULT_BASE_URL = 'https://notebooklm.google.com';
+const DEFAULT_BASE_URL = 'https://notebook.google.com';
 export const NOTEBOOK_BASE_URLS = Object.freeze([
-  'https://notebooklm.google.com',
   'https://notebook.google.com',
+  'https://notebooklm.google.com',
 ]);
 const ALLOWED_NOTEBOOK_HOSTS = new Set(['notebooklm.google.com', 'notebook.google.com']);
 const DEFAULT_BL = 'boq_labs-tailwind-frontend_20260401.00_p0';
@@ -225,8 +225,8 @@ export function detectNotebookBaseUrlCandidates(authJson, { preferredBaseUrl = '
     // ignore non-JSON cookie header
   }
 
-  add('https://notebooklm.google.com');
   add('https://notebook.google.com');
+  add('https://notebooklm.google.com');
   return out;
 }
 
@@ -386,6 +386,7 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
     cookieNames: Array.from(jar.keys()),
     hasPsidts: jar.has('__Secure-1PSIDTS') || jar.has('__Secure-3PSIDTS'),
     hasOsid: jar.has('OSID') || jar.has('__Secure-OSID'),
+    hasLsid: accountsJar.has('LSID') || accountsJar.has('__Host-1PLSID') || accountsJar.has('__Host-3PLSID'),
     fingerprint: fastHash(cookieHeader),
   };
 }
@@ -1171,12 +1172,29 @@ export function createNotebookLmJsClient({
 
     tokenCache.delete(auth.fingerprint);
     if (isAuthRedirectUrl(lastAttempt.finalUrl)) {
+      let targetLabel = 'accounts.google.com';
+      try {
+        const u = new URL(lastAttempt.sawRedirectHost || lastAttempt.finalUrl);
+        targetLabel = `${u.hostname}${u.pathname && u.pathname !== '/' ? u.pathname : ''}`;
+      } catch {
+        // keep default
+      }
+      const flags = [
+        `from=${host}`,
+        `to=${targetLabel}`,
+        `http=${lastAttempt.res?.status || 0}`,
+        `cookies=${auth.cookieNames.length}`,
+        `osid=${auth.hasOsid ? 'yes' : 'no'}`,
+        `psidts=${auth.hasPsidts ? 'yes' : 'no'}`,
+        `lsid=${auth.hasLsid ? 'yes' : 'no'}`,
+        `seed=${validatedSeed ? 'yes' : 'no'}`,
+      ];
       throw new NotebookLmAuthError(
-        'Google redirected to sign-in — open NotebookLM in your browser with Auto-Sync enabled (or refresh NOTEBOOKLM_AUTH_JSON).'
+        `Google redirected to sign-in (${flags.join(', ')}). Update/reload the Auto-Sync extension on notebook.google.com and click Sync Now.`
       );
     }
     if (lastAttempt.res && !lastAttempt.res.ok && !isUnsupportedLocationUrl(lastAttempt.finalUrl)) {
-      throw new Error(`NotebookLM homepage returned HTTP ${lastAttempt.res.status}.`);
+      throw new Error(`Notebook homepage returned HTTP ${lastAttempt.res.status} on ${host}.`);
     }
     throw new NotebookLmAuthError(
       buildMissingCsrfMessage({

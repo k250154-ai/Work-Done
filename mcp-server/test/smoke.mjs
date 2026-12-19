@@ -1121,17 +1121,17 @@ try {
     const u = new URL(urlStr);
     const cookieHdr = new Headers(init.headers).get('cookie') || '';
     if (u.pathname === '/RotateCookies') return new Response('', { status: 204 });
-    if (u.hostname === 'notebooklm.google.com' && redirectStep === 0) {
+    if (u.hostname === 'notebook.google.com' && redirectStep === 0) {
       redirectStep = 1;
-      const h = new Headers({ location: 'https://accounts.google.com/ServiceLogin?passive=1&continue=https://notebooklm.google.com/' });
+      const h = new Headers({ location: 'https://accounts.google.com/ServiceLogin?passive=1&continue=https://notebook.google.com/' });
       return new Response('', { status: 302, headers: h });
     }
     if (u.hostname === 'accounts.google.com' && u.pathname === '/ServiceLogin') {
-      const h = new Headers({ location: 'https://notebooklm.google.com/' });
+      const h = new Headers({ location: 'https://notebook.google.com/' });
       h.append('set-cookie', 'OSID=BOUNCED_OSID; Path=/; Secure; HttpOnly');
       return new Response('', { status: 302, headers: h });
     }
-    if (u.hostname === 'notebooklm.google.com' && cookieHdr.includes('OSID=BOUNCED_OSID')) {
+    if (u.hostname === 'notebook.google.com' && cookieHdr.includes('OSID=BOUNCED_OSID')) {
       return new Response('<script>WIZ_global_data={"SNlM0e":"BOUNCE_CSRF","FdrFJe":"77","cfb2h":"bl_b"};</script>', { status: 200 });
     }
     return new Response('<html><title>Marketing</title></html>', { status: 200 });
