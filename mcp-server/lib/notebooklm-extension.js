@@ -58,7 +58,51 @@ function serializeCookie(c) {
     secure: Boolean(c.secure),
     httpOnly: Boolean(c.httpOnly),
     expires: c.expirationDate ? Math.floor(c.expirationDate) : -1,
+    ...(c.partitionKey ? { partitionKey: c.partitionKey } : {}),
   };
+}
+
+function extractWiz(html, key) {
+  const text = String(html || '');
+  const escaped = key.replace(/[^a-zA-Z0-9_]/g, '');
+  let pos = 0;
+  while (pos < text.length) {
+    const idx = text.indexOf('"' + escaped + '"', pos);
+    if (idx === -1) break;
+    const m = /^"\\s*:\\s*"((?:[^"\\\\]|\\\\.)+)"/.exec(text.slice(idx + escaped.length + 1));
+    if (m && m[1]) return m[1];
+    pos = idx + escaped.length + 2;
+  }
+  pos = 0;
+  while (pos < text.length) {
+    const escIdx = text.indexOf('\\\\"' + escaped + '\\\\"', pos);
+    if (escIdx === -1) break;
+    const m2 = /^\\\\"\\s*:\\s*\\\\"((?:[^"\\\\]|\\\\\\\\.)+)\\\\"/.exec(text.slice(escIdx + escaped.length + 2));
+    if (m2 && m2[1]) return m2[1].replace(/\\\\\\\\/g, '\\\\');
+    pos = escIdx + escaped.length + 4;
+  }
+  return '';
+}
+
+async function extractBrowserPageTokens() {
+  try {
+    const res = await fetch('https://notebooklm.google.com/', {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'follow',
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const csrfToken = extractWiz(html, 'SNlM0e');
+    if (!csrfToken) return null;
+    return {
+      csrfToken,
+      sessionId: extractWiz(html, 'FdrFJe'),
+      buildLabel: extractWiz(html, 'cfb2h'),
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function gatherGoogleCookies() {
@@ -67,10 +111,18 @@ async function gatherGoogleCookies() {
     chrome.cookies.getAll({ url: 'https://notebooklm.google.com/' }),
     chrome.cookies.getAll({ url: 'https://accounts.google.com/' }),
   ]);
+  const nowSec = Date.now() / 1000;
   const dedup = new Map();
   for (const c of [...g, ...nlm, ...acc]) {
-    const key = \`\${c.domain}|\${c.path}|\${c.name}\`;
-    dedup.set(key, serializeCookie(c));
+    if (!c || !c.name || !c.value) continue;
+    if (c.path && c.path !== '/') continue;
+    if (c.expirationDate && c.expirationDate < nowSec) continue;
+    const key = \`\${c.domain}|\${c.path || '/'}|\${c.name}\`;
+    const prev = dedup.get(key);
+    // Keep unpartitioned first-party cookie over partitioned cookie
+    if (!prev || (prev.partitionKey && !c.partitionKey)) {
+      dedup.set(key, serializeCookie(c));
+    }
   }
   return Array.from(dedup.values());
 }
@@ -94,12 +146,20 @@ async function syncNow(reason = 'manual') {
   }
 
   try {
-    const cookies = await gatherGoogleCookies();
+    const [cookies, pageTokens] = await Promise.all([
+      gatherGoogleCookies(),
+      extractBrowserPageTokens(),
+    ]);
     const hasSid = cookies.some((c) => c.name === 'SID' || c.name === '__Secure-1PSID' || c.name === '__Secure-3PSID');
     if (!hasSid) {
       const msg = 'Open notebooklm.google.com and sign in to Google first.';
       await chrome.storage.local.set({ lastStatus: 'signed_out', lastMessage: msg, lastSyncAt: Date.now() });
       return { ok: false, error: msg };
+    }
+
+    const payload = { cookies, reason };
+    if (pageTokens && pageTokens.csrfToken) {
+      payload.pageTokens = pageTokens;
     }
 
     const res = await fetch(\`\${hubUrl}/api/admin/notebooklm/sync-cookies\`, {
@@ -108,7 +168,7 @@ async function syncNow(reason = 'manual') {
         'Content-Type': 'application/json',
         'X-Sync-Token': syncToken,
       },
-      body: JSON.stringify({ cookies, reason }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -117,11 +177,13 @@ async function syncNow(reason = 'manual') {
       return { ok: false, error: msg };
     }
 
-    const msg = data.notebookCount !== null && data.notebookCount !== undefined
-      ? \`Synced \${data.cookieCount || cookies.length} cookies (\${data.notebookCount} notebooks)\`
-      : \`Synced \${data.cookieCount || cookies.length} cookies\`;
+    const msg = data.ok
+      ? (data.notebookCount !== null && data.notebookCount !== undefined
+          ? \`Synced \${data.cookieCount || cookies.length} cookies (\${data.notebookCount} notebooks)\`
+          : \`Synced \${data.cookieCount || cookies.length} cookies\`)
+      : (data.error || data.message || 'Sync verification failed.');
     await chrome.storage.local.set({
-      lastStatus: data.ok ? 'connected' : (data.status || 'configured'),
+      lastStatus: data.ok ? 'connected' : 'error',
       lastMessage: msg,
       lastSyncAt: Date.now(),
     });

@@ -64,15 +64,18 @@ function ensureConfiguredError(cfg) {
   return null;
 }
 
-async function dispatchJsClient(routePath, { method = 'GET', body = null, rawResponse = false } = {}, cfg) {
+async function dispatchJsClient(routePath, { method = 'GET', body = null, rawResponse = false, seedTokens = null } = {}, cfg) {
   const baseUrl = getEnv('NOTEBOOKLM_BASE_URL') || 'https://notebooklm.google.com';
   const client = createNotebookLmJsClient({
     authJson: cfg.authJson,
     baseUrl,
-    onCookiesRotated: async (updatedAuthJson) => {
-      await store.saveNotebookLmConfig({ authJson: updatedAuthJson });
-      await store.updateNotebookLmHealth({ lastRotatedAt: Date.now() });
-    },
+    seedTokens,
+    onCookiesRotated: cfg.isOverride
+      ? null
+      : async (updatedAuthJson) => {
+          await store.saveNotebookLmConfig({ authJson: updatedAuthJson });
+          await store.updateNotebookLmHealth({ lastRotatedAt: Date.now() });
+        },
   });
   const upperMethod = method.toUpperCase();
 
@@ -154,7 +157,7 @@ async function dispatchJsClient(routePath, { method = 'GET', body = null, rawRes
 
     throw new Error(`Unsupported NotebookLM JS operation: ${upperMethod} ${routePath}`);
   } catch (err) {
-    if (err instanceof NotebookLmAuthError || err?.status === 401 || err?.status === 403) {
+    if (!cfg.isOverride && (err instanceof NotebookLmAuthError || err?.status === 401 || err?.status === 403)) {
       void store.updateNotebookLmHealth({ status: 'auth_expired' });
     }
     throw err;
@@ -212,13 +215,16 @@ async function callLocalPython(action, payload, cfg) {
   });
 }
 
-async function bridgeFetch(routePath, { method = 'GET', body = null, rawResponse = false, timeoutMs = 45_000 } = {}) {
-  const cfg = await store.getEffectiveNotebookLmConfig();
+async function bridgeFetch(routePath, { method = 'GET', body = null, rawResponse = false, timeoutMs = 45_000, authJsonOverride = '', seedTokens = null } = {}) {
+  const baseCfg = await store.getEffectiveNotebookLmConfig();
+  const cfg = authJsonOverride
+    ? { ...baseCfg, transport: 'js', authJson: authJsonOverride, isOverride: true }
+    : { ...baseCfg, isOverride: false };
   const notCfgErr = ensureConfiguredError(cfg);
   if (notCfgErr) throw notCfgErr;
 
   if (cfg.transport === 'js') {
-    return dispatchJsClient(routePath, { method, body, rawResponse }, cfg);
+    return dispatchJsClient(routePath, { method, body, rawResponse, seedTokens }, cfg);
   }
 
   if (cfg.transport === 'local') {
@@ -295,33 +301,44 @@ function invalidateNotebookCache(notebookId = '') {
   }
 }
 
-export async function testNotebookLmConnection() {
+export async function testNotebookLmConnection({ authJsonOverride = '', seedTokens = null, persistHealth = true } = {}) {
   try {
-    const health = await bridgeFetch('/health', { timeoutMs: 20_000 });
+    const health = await bridgeFetch('/health', { timeoutMs: 20_000, authJsonOverride, seedTokens });
     let notebookCount = null;
+    let listError = '';
     try {
-      const list = await listNotebooksData({ bypassCache: true });
+      const list = authJsonOverride
+        ? await bridgeFetch('/notebooks', { timeoutMs: 25_000, authJsonOverride, seedTokens })
+        : await listNotebooksData({ bypassCache: true });
       notebookCount = Array.isArray(list) ? list.length : list?.notebooks?.length ?? null;
-    } catch {
-      // Health succeeded; listing might fail if cookies expired
+    } catch (err) {
+      listError = String(err?.message || err);
     }
-    const status = health?.authOk === false ? 'auth_expired' : 'connected';
-    await store.updateNotebookLmHealth({
-      status,
-      runtimeLabel: health?.runtime || 'notebooklm-py',
-      notebookCount,
-    });
+    const status =
+      health?.authOk === false || (seedTokens && notebookCount === null)
+        ? 'auth_expired'
+        : 'connected';
+    if (persistHealth) {
+      await store.updateNotebookLmHealth({
+        status,
+        runtimeLabel: health?.runtime || 'notebooklm-py',
+        notebookCount,
+      });
+    }
     return {
       ok: status === 'connected',
       status,
       runtime: health?.runtime || 'notebooklm-py',
-      authOk: health?.authOk !== false,
+      authOk: status === 'connected',
       notebookCount,
+      ...(status !== 'connected' && listError ? { error: listError } : {}),
     };
   } catch (e) {
     const msg = String(e?.message || e);
-    const status = /auth|cookie|401|403/i.test(msg) ? 'auth_expired' : 'unreachable';
-    await store.updateNotebookLmHealth({ status });
+    const status = /auth|cookie|401|403|csrf|snlm0e|unsupported/i.test(msg) ? 'auth_expired' : 'unreachable';
+    if (persistHealth) {
+      await store.updateNotebookLmHealth({ status });
+    }
     return { ok: false, status, error: msg };
   }
 }

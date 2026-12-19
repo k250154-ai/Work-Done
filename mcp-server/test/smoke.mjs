@@ -1066,6 +1066,163 @@ try {
   });
   assert.equal(badCookiesSync.status, 400);
 
+  // 12. Regression tests for SNlM0e extraction, cookie path/partition precedence,
+  //     manual redirect Set-Cookie merging, location=unsupported + seedTokens fallback,
+  //     and generated extension background.js syntax + extractWiz parsing.
+  const { extractWizField } = await import('../lib/notebooklm-js.js');
+  const { buildNotebookLmExtensionFiles } = await import('../lib/notebooklm-extension.js');
+
+  assert.equal(extractWizField('{"SNlM0e":"PLAIN_TOKEN:1"}', 'SNlM0e'), 'PLAIN_TOKEN:1');
+  assert.equal(extractWizField('{\\"SNlM0e\\":\\"ESCAPED_TOKEN:2\\"}', 'SNlM0e'), 'ESCAPED_TOKEN:2');
+  assert.equal(extractWizField('&quot;SNlM0e&quot;:&quot;ENTITY_TOKEN:3&quot;', 'SNlM0e'), 'ENTITY_TOKEN:3');
+
+  // Verify subpath & partitioned cookies never clobber root '/' cookies
+  const mixedAuth = parseNotebookLmAuth(JSON.stringify({
+    cookies: [
+      { name: 'SID', value: 'ROOT_SID', domain: '.google.com', path: '/' },
+      { name: 'SID', value: 'SUBPATH_BAD', domain: '.google.com', path: '/ServiceLogin' },
+      { name: 'SID', value: 'PART_BAD', domain: '.google.com', path: '/', partitionKey: { topLevelSite: 'https://other.site' } },
+      { name: '__Secure-1PSIDTS', value: 'FRESH_TS', domain: '.google.com', path: '/' },
+      { name: 'OSID', value: 'HOST_OSID', domain: 'notebooklm.google.com', path: '/' },
+    ],
+  }));
+  assert.equal(mixedAuth.jar.get('SID').value, 'ROOT_SID');
+  assert.equal(mixedAuth.hasPsidts, true);
+  assert.equal(mixedAuth.hasOsid, true);
+
+  // Verify fresh cookies with __Secure-1PSIDTS do NOT trigger premature RotateCookies before GET /
+  clearNotebookLmTokenCache();
+  let prematureRotateCalls = 0;
+  const freshFetch = async (urlStr) => {
+    const u = new URL(urlStr);
+    if (u.pathname === '/RotateCookies') {
+      prematureRotateCalls += 1;
+      return new Response('', { status: 200 });
+    }
+    return new Response('<html><script>WIZ_global_data={"SNlM0e":"DIRECT_FRESH_CSRF","FdrFJe":"55","cfb2h":"bl_fresh"};</script></html>', { status: 200 });
+  };
+  const freshClient = createNotebookLmJsClient({
+    authJson: JSON.stringify({
+      cookies: [
+        { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+        { name: '__Secure-1PSIDTS', value: 'TS_OK', domain: '.google.com', path: '/' },
+      ],
+    }),
+    fetchImpl: freshFetch,
+  });
+  const freshHealth = await freshClient.healthCheck();
+  assert.equal(freshHealth.ok, true);
+  assert.equal(prematureRotateCalls, 0);
+
+  // Verify manual 302 redirect merges OSID Set-Cookie and succeeds
+  clearNotebookLmTokenCache();
+  let redirectStep = 0;
+  const redirectFetch = async (urlStr, init = {}) => {
+    const u = new URL(urlStr);
+    const cookieHdr = new Headers(init.headers).get('cookie') || '';
+    if (u.pathname === '/RotateCookies') return new Response('', { status: 204 });
+    if (u.hostname === 'notebooklm.google.com' && redirectStep === 0) {
+      redirectStep = 1;
+      const h = new Headers({ location: 'https://accounts.google.com/ServiceLogin?passive=1&continue=https://notebooklm.google.com/' });
+      return new Response('', { status: 302, headers: h });
+    }
+    if (u.hostname === 'accounts.google.com' && u.pathname === '/ServiceLogin') {
+      const h = new Headers({ location: 'https://notebooklm.google.com/' });
+      h.append('set-cookie', 'OSID=BOUNCED_OSID; Path=/; Secure; HttpOnly');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (u.hostname === 'notebooklm.google.com' && cookieHdr.includes('OSID=BOUNCED_OSID')) {
+      return new Response('<script>WIZ_global_data={"SNlM0e":"BOUNCE_CSRF","FdrFJe":"77","cfb2h":"bl_b"};</script>', { status: 200 });
+    }
+    return new Response('<html><title>Marketing</title></html>', { status: 200 });
+  };
+  const redirectClient = createNotebookLmJsClient({
+    authJson: JSON.stringify({
+      cookies: [
+        { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+        { name: '__Secure-1PSIDTS', value: 'TS_OK', domain: '.google.com', path: '/' },
+      ],
+    }),
+    fetchImpl: redirectFetch,
+  });
+  const redirectHealth = await redirectClient.healthCheck();
+  assert.equal(redirectHealth.ok, true);
+
+  // Verify ?location=unsupported reports clear diagnostic AND uses seedTokens fallback when provided
+  clearNotebookLmTokenCache();
+  const unsupportedFetch = async (urlStr) => {
+    const u = new URL(urlStr);
+    if (u.pathname === '/RotateCookies') return new Response('', { status: 204 });
+    if (u.pathname === '/') {
+      return new Response('', { status: 302, headers: { location: 'https://notebooklm.google.com/?location=unsupported' } });
+    }
+    if (u.pathname === '/_/LabsTailwindUi/data/batchexecute') {
+      return new Response(wrapBatch(u.searchParams.get('rpcids'), []), { status: 200 });
+    }
+    return new Response('', { status: 302, headers: { location: 'https://notebooklm.google.com/?location=unsupported' } });
+  };
+  const blockedClient = createNotebookLmJsClient({
+    authJson: JSON.stringify({
+      cookies: [
+        { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+        { name: '__Secure-1PSIDTS', value: 'TS_OK', domain: '.google.com', path: '/' },
+      ],
+    }),
+    fetchImpl: unsupportedFetch,
+  });
+  await assert.rejects(
+    () => blockedClient.healthCheck(),
+    /location=unsupported/i
+  );
+
+  const seededClient = createNotebookLmJsClient({
+    authJson: JSON.stringify({
+      cookies: [
+        { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+        { name: '__Secure-1PSIDTS', value: 'TS_OK', domain: '.google.com', path: '/' },
+      ],
+    }),
+    seedTokens: { csrfToken: 'SEED_CSRF_999', sessionId: '1234', buildLabel: 'boq_test' },
+    fetchImpl: unsupportedFetch,
+  });
+  assert.equal((await seededClient.healthCheck()).ok, true);
+  assert.deepEqual((await seededClient.listNotebooks()).notebooks, []);
+
+  // Verify generated extension background.js parses cleanly and extractWiz works
+  const extFiles = buildNotebookLmExtensionFiles({ defaultHubUrl: 'https://hub.test' });
+  const bgSource = new TextDecoder().decode(extFiles['background.js']);
+  // Compile check (throws SyntaxError if any regex/template escaping broke)
+  new Function('chrome', 'fetch', bgSource);
+  const extractFnMatch = /function extractWiz\(html, key\) \{[\s\S]*?\n\}/.exec(bgSource);
+  assert.ok(extractFnMatch, 'extractWiz helper missing from generated background.js');
+  const extractWizFromExt = new Function('return ' + extractFnMatch[0])();
+  assert.equal(extractWizFromExt('{"SNlM0e":"EXT_PLAIN:1"}', 'SNlM0e'), 'EXT_PLAIN:1');
+  assert.equal(extractWizFromExt('{\\"SNlM0e\\":\\"EXT_ESC:2\\"}', 'SNlM0e'), 'EXT_ESC:2');
+
+  // Verify failed sync-cookies preserves an already connected session
+  await store.saveNotebookLmConfig({
+    mode: 'js',
+    authJson: JSON.stringify({
+      cookies: [{ name: 'SID', value: 'EXISTING_GOOD_SID', domain: '.google.com', path: '/' }],
+    }),
+  });
+  await store.updateNotebookLmHealth({ status: 'connected', notebookCount: 3 });
+  const failSyncResp = await (
+    await realFetch(`${origin}/api/admin/notebooklm/sync-cookies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sync-token': tok2.token },
+      body: JSON.stringify({
+        cookies: [
+          { name: 'SID', value: 'BAD_NEW_SID', domain: '.google.com', path: '/' },
+          { name: '__Secure-1PSIDTS', value: 'BAD_TS', domain: '.google.com', path: '/' },
+        ],
+      }),
+    })
+  ).json();
+  assert.equal(failSyncResp.ok, false);
+  assert.equal(failSyncResp.preservedExisting, true);
+  assert.equal((await store.getEffectiveNotebookLmConfig()).authJson.includes('EXISTING_GOOD_SID'), true);
+
   console.log('PASS');
 } finally {
   srv.closeAllConnections();

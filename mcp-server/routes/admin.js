@@ -116,18 +116,44 @@ export default async function handler(req, res) {
       } else if (body?.authJson && typeof body.authJson === 'object') {
         rawAuth = JSON.stringify(body.authJson);
       }
+      const seedTokens = body?.pageTokens && typeof body.pageTokens === 'object'
+        ? {
+            csrfToken: String(body.pageTokens.csrfToken || '').trim(),
+            sessionId: String(body.pageTokens.sessionId || '').trim(),
+            buildLabel: String(body.pageTokens.buildLabel || '').trim(),
+          }
+        : null;
       const parsed = parseNotebookLmAuth(rawAuth);
-      await store.saveNotebookLmConfig({ mode: 'auto', authJson: rawAuth });
-      clearNotebookLmTokenCache();
-      classroomCache.clear('nlm:');
-      const test = await testNotebookLmConnection();
-      await store.updateNotebookLmHealth({ lastSyncedAt: Date.now() });
+      const prevStatus = await store.getNotebookLmStatus();
+      const test = await testNotebookLmConnection({
+        authJsonOverride: rawAuth,
+        seedTokens,
+        persistHealth: false,
+      });
+
+      let preservedExisting = false;
+      if (test.ok || !(prevStatus.hasAuthJson && prevStatus.status === 'connected')) {
+        await store.saveNotebookLmConfig({ mode: 'auto', authJson: rawAuth });
+        clearNotebookLmTokenCache();
+        classroomCache.clear('nlm:');
+        await store.updateNotebookLmHealth({
+          status: test.status,
+          runtimeLabel: test.runtime || 'notebooklm-js',
+          notebookCount: test.notebookCount ?? undefined,
+          lastSyncedAt: Date.now(),
+        });
+      } else {
+        preservedExisting = true;
+      }
+
       return sendJson(res, 200, {
         ok: test.ok,
         status: test.status,
         cookieCount: parsed.cookieNames.length,
         hasPsidts: parsed.hasPsidts,
+        hasOsid: parsed.hasOsid,
         notebookCount: test.notebookCount ?? null,
+        preservedExisting,
         error: test.ok ? undefined : test.error,
         notebooklm: await store.getNotebookLmStatus(),
       });

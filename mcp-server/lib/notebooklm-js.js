@@ -162,18 +162,29 @@ function normalizeBaseUrl(rawUrl) {
   return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
-function cookieDomainPriority(domain, targetHost) {
+function isRootPath(cookiePath) {
+  const p = String(cookiePath || '/').trim();
+  return !p || p === '/';
+}
+
+function cookieDomainPriority(domain, targetHost, cookiePath = '/', isPartitioned = false) {
   const d = String(domain || '').toLowerCase();
   const h = String(targetHost || 'notebooklm.google.com').toLowerCase();
-  if (!d) return 1;
-  const clean = d.startsWith('.') ? d.slice(1) : d;
-  if (clean === h) return d.startsWith('.') ? 4 : 5;
-  if (h.endsWith(`.${clean}`)) {
-    if (clean === 'google.com') return 2;
-    return 3;
+  let prio = 0;
+  if (!d) prio = 1;
+  else {
+    const clean = d.startsWith('.') ? d.slice(1) : d;
+    if (clean === h) prio = d.startsWith('.') ? 4 : 5;
+    else if (h.endsWith(`.${clean}`)) {
+      prio = clean === 'google.com' ? 2 : 3;
+    }
   }
-  if (clean === 'accounts.google.com') return 0; // not routed to app host
-  return 0;
+  if (prio === 0) return 0;
+  // Subpath cookies (e.g., /ServiceLogin, /verify, /_/) must never overwrite root '/' cookies
+  if (!isRootPath(cookiePath)) return 0;
+  // Prefer unpartitioned first-party cookies over CHIPS partitioned cookies
+  if (isPartitioned) return Math.max(1, prio - 1);
+  return prio + 1;
 }
 
 function extractSetCookiePairs(headers) {
@@ -185,14 +196,29 @@ function extractSetCookiePairs(headers) {
       ? [headers.get('set-cookie')]
       : [];
   for (const line of rawList) {
-    const first = String(line || '').split(';')[0];
+    const segments = String(line || '').split(';');
+    const first = segments[0] || '';
     const eq = first.indexOf('=');
     if (eq <= 0) continue;
     const name = first.slice(0, eq).trim();
     const value = first.slice(eq + 1).trim();
-    if (name && value) out.push({ name, value });
+    if (!name || !value || value.toLowerCase() === 'deleted') continue;
+    let domain = '';
+    for (let i = 1; i < segments.length; i += 1) {
+      const seg = segments[i].trim();
+      if (/^domain=/i.test(seg)) {
+        domain = seg.slice(7).trim().toLowerCase();
+      }
+    }
+    out.push({ name, value, domain });
   }
   return out;
+}
+
+function buildCookieHeader(map) {
+  return Array.from(map.entries())
+    .map(([k, { value }]) => `${k}=${value}`)
+    .join('; ');
 }
 
 /**
@@ -214,7 +240,7 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
 
   const setMap = (map, name, value, priority = 2) => {
     const k = String(name || '').trim();
-    if (!k || value === undefined || value === null) return;
+    if (!k || value === undefined || value === null || String(value) === '') return;
     const prev = map.get(k);
     if (!prev || priority >= prev.priority) {
       map.set(k, { value: String(value), priority });
@@ -241,8 +267,9 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
         if (!c || typeof c !== 'object' || !c.name) continue;
         const exp = Number(c.expires);
         if (Number.isFinite(exp) && exp > 0 && exp < nowSec) continue;
-        const appPrio = cookieDomainPriority(c.domain, targetHost);
-        const accPrio = cookieDomainPriority(c.domain, 'accounts.google.com');
+        const isPartitioned = Boolean(c.partitionKey);
+        const appPrio = cookieDomainPriority(c.domain, targetHost, c.path, isPartitioned);
+        const accPrio = cookieDomainPriority(c.domain, 'accounts.google.com', c.path, isPartitioned);
         if (appPrio > 0) setMap(jar, c.name, c.value, appPrio);
         if (accPrio > 0) setMap(accountsJar, c.name, c.value, accPrio);
         if (appPrio > 0 || accPrio > 0) rawEntries.push({ ...c });
@@ -250,8 +277,8 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
     } else if (parsed && typeof parsed === 'object') {
       for (const [k, v] of Object.entries(parsed)) {
         if (typeof v === 'string' || typeof v === 'number') {
-          setMap(jar, k, v, 2);
-          setMap(accountsJar, k, v, 2);
+          setMap(jar, k, v, 3);
+          setMap(accountsJar, k, v, 3);
           rawEntries.push({ name: k, value: String(v), domain: '.google.com', path: '/', expires: -1 });
         }
       }
@@ -264,8 +291,8 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
       if (eq <= 0) continue;
       const k = part.slice(0, eq).trim();
       const v = part.slice(eq + 1).trim();
-      setMap(jar, k, v, 2);
-      setMap(accountsJar, k, v, 2);
+      setMap(jar, k, v, 3);
+      setMap(accountsJar, k, v, 3);
       rawEntries.push({ name: k, value: v, domain: '.google.com', path: '/', expires: -1 });
     }
   }
@@ -281,20 +308,16 @@ export function parseNotebookLmAuth(rawAuth, targetHost = 'notebooklm.google.com
     );
   }
 
-  const formatJar = (map) =>
-    Array.from(map.entries())
-      .map(([k, { value }]) => `${k}=${value}`)
-      .join('; ');
-
-  const cookieHeader = formatJar(jar);
+  const cookieHeader = buildCookieHeader(jar);
   return {
     jar,
     accountsJar,
     rawEntries,
     cookieHeader,
-    accountsCookieHeader: formatJar(accountsJar),
+    accountsCookieHeader: buildCookieHeader(accountsJar),
     cookieNames: Array.from(jar.keys()),
     hasPsidts: jar.has('__Secure-1PSIDTS') || jar.has('__Secure-3PSIDTS'),
+    hasOsid: jar.has('OSID') || jar.has('__Secure-OSID'),
     fingerprint: fastHash(cookieHeader),
   };
 }
@@ -304,10 +327,33 @@ function isAuthRedirectUrl(urlStr) {
   try {
     const parsed = new URL(urlStr);
     const host = parsed.hostname.toLowerCase();
-    return host === 'accounts.google.com' || parsed.pathname.toLowerCase().includes('/servicelogin');
+    const p = parsed.pathname.toLowerCase();
+    return (
+      host === 'accounts.google.com' ||
+      host === 'consent.google.com' ||
+      host === 'notebooklm.google' ||
+      p.includes('/servicelogin') ||
+      p.includes('/v3/signin')
+    );
   } catch {
     return false;
   }
+}
+
+function isUnsupportedLocationUrl(urlStr) {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr);
+    const loc = (parsed.searchParams.get('location') || '').toLowerCase();
+    return loc === 'unsupported' || parsed.pathname.toLowerCase().includes('/unsupported');
+  } catch {
+    return false;
+  }
+}
+
+function extractPageTitle(html) {
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(String(html || ''));
+  return m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 80) : '';
 }
 
 function isTrustedMediaUrl(urlStr, baseUrl = DEFAULT_BASE_URL) {
@@ -328,16 +374,27 @@ function isTrustedMediaUrl(urlStr, baseUrl = DEFAULT_BASE_URL) {
 
 export function extractWizField(html, key) {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const text = String(html || '');
   const patterns = [
     new RegExp(`"${escaped}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`),
+    new RegExp(`\\\\"${escaped}\\\\"\\s*:\\s*\\\\"((?:[^"\\\\]|\\\\\\\\.)*)\\\\"`),
     new RegExp(`'${escaped}'\\s*:\\s*'((?:[^'\\\\]|\\\\.)*)'`),
     new RegExp(`&quot;${escaped}&quot;\\s*:\\s*&quot;((?:(?!&quot;).)*)&quot;`),
   ];
   for (const re of patterns) {
-    const m = re.exec(String(html || ''));
-    if (m) return m[1];
+    const m = re.exec(text);
+    if (m && m[1]) return m[1].replace(/\\\\/g, '\\');
   }
   return null;
+}
+
+function sanitizeSeedTokens(seedTokens) {
+  if (!seedTokens || typeof seedTokens !== 'object') return null;
+  const csrfToken = String(seedTokens.csrfToken || '').trim();
+  if (!csrfToken || csrfToken.length < 6 || csrfToken.length > 512) return null;
+  const sessionId = String(seedTokens.sessionId || '').trim().slice(0, 128);
+  const buildLabel = String(seedTokens.buildLabel || '').trim().slice(0, 160) || DEFAULT_BL;
+  return { csrfToken, sessionId, buildLabel, fetchedAt: Date.now() };
 }
 
 export function stripAntiXssi(text) {
@@ -707,26 +764,25 @@ export function createNotebookLmJsClient({
   timeoutMs = 45_000,
   autoRotate = true,
   onCookiesRotated = null,
+  seedTokens = null,
 } = {}) {
   const origin = normalizeBaseUrl(baseUrl);
   const host = new URL(origin).hostname;
   const auth = parseNotebookLmAuth(authJson, host);
+  const validatedSeed = sanitizeSeedTokens(seedTokens);
   let reqCounter = 100000 + Math.floor(Math.random() * 800000);
 
   // Apply any previously rotated freshness cookies (e.g., __Secure-1PSIDTS) in memory
   const savedRotate = rotateState.get(auth.fingerprint);
   if (savedRotate?.updatedCookies?.size) {
     for (const [k, v] of savedRotate.updatedCookies.entries()) {
-      auth.jar.set(k, { value: v, priority: 5 });
-      auth.accountsJar.set(k, { value: v, priority: 5 });
+      auth.jar.set(k, { value: v, priority: 7 });
+      auth.accountsJar.set(k, { value: v, priority: 7 });
     }
-    auth.cookieHeader = Array.from(auth.jar.entries())
-      .map(([k, { value }]) => `${k}=${value}`)
-      .join('; ');
-    auth.accountsCookieHeader = Array.from(auth.accountsJar.entries())
-      .map(([k, { value }]) => `${k}=${value}`)
-      .join('; ');
+    auth.cookieHeader = buildCookieHeader(auth.jar);
+    auth.accountsCookieHeader = buildCookieHeader(auth.accountsJar);
     auth.hasPsidts = auth.jar.has('__Secure-1PSIDTS') || auth.jar.has('__Secure-3PSIDTS');
+    auth.hasOsid = auth.jar.has('OSID') || auth.jar.has('__Secure-OSID');
   }
 
   const nextReqId = () => {
@@ -742,6 +798,162 @@ export function createNotebookLmJsClient({
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function applyUpdatedCookies(pairs, domainHint = '.google.com') {
+    if (!pairs.length) return false;
+    const st = rotateState.get(auth.fingerprint) || { lastAttemptAt: 0, updatedCookies: new Map() };
+    const defaultHost = String(domainHint || '.google.com').toLowerCase();
+    for (const { name, value, domain } of pairs) {
+      const cleanHost = (domain || defaultHost).toLowerCase();
+      const appPrio = cookieDomainPriority(cleanHost, host, '/', false);
+      const accPrio = cookieDomainPriority(cleanHost, 'accounts.google.com', '/', false);
+      const isSharedAuthCookie =
+        name === '__Secure-1PSIDTS' ||
+        name === '__Secure-3PSIDTS' ||
+        name === 'SIDCC' ||
+        name === '__Secure-1PSIDCC' ||
+        name === '__Secure-3PSIDCC';
+      if (appPrio > 0 || isSharedAuthCookie) {
+        auth.jar.set(name, { value, priority: 7 });
+        st.updatedCookies.set(name, value);
+      }
+      if (accPrio > 0 || isSharedAuthCookie) {
+        auth.accountsJar.set(name, { value, priority: 7 });
+      }
+      const storeDomain = isSharedAuthCookie && cleanHost === 'accounts.google.com' ? '.google.com' : cleanHost;
+      const existing = auth.rawEntries.find(
+        (e) => e.name === name && (!e.domain || String(e.domain).toLowerCase().includes(storeDomain.replace(/^\./, '')))
+      );
+      if (existing) {
+        existing.value = value;
+        existing.expires = -1;
+      } else {
+        auth.rawEntries.push({
+          name,
+          value,
+          domain: storeDomain,
+          path: '/',
+          secure: true,
+          httpOnly: true,
+          expires: -1,
+        });
+      }
+    }
+    rotateState.set(auth.fingerprint, st);
+    auth.cookieHeader = buildCookieHeader(auth.jar);
+    auth.accountsCookieHeader = buildCookieHeader(auth.accountsJar);
+    auth.hasPsidts = auth.jar.has('__Secure-1PSIDTS') || auth.jar.has('__Secure-3PSIDTS');
+    auth.hasOsid = auth.jar.has('OSID') || auth.jar.has('__Secure-OSID');
+    return true;
+  }
+
+  function browserNavigationHeaders(targetUrl) {
+    let targetHost = '';
+    try {
+      targetHost = new URL(targetUrl).hostname.toLowerCase();
+    } catch {
+      targetHost = host;
+    }
+    const cookieHeader = targetHost === 'accounts.google.com'
+      ? (auth.accountsCookieHeader || auth.cookieHeader)
+      : auth.cookieHeader;
+    return {
+      Cookie: cookieHeader,
+      'User-Agent': DEFAULT_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      'Accept-Language': `${language}-US,${language};q=0.9,en;q=0.8`,
+      'Upgrade-Insecure-Requests': '1',
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-User': '?1',
+    };
+  }
+
+  async function fetchPageWithManualRedirects(startUrl, maxHops = 6) {
+    let currentUrl = startUrl;
+    let sawRedirectHost = '';
+    let updatedAny = false;
+    let res = null;
+
+    for (let hop = 0; hop < maxHops; hop += 1) {
+      res = await doFetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: browserNavigationHeaders(currentUrl),
+      }, 25_000);
+
+      const status = Number(res.status || 0);
+      const location = res.headers?.get?.('location') || '';
+      let nextUrl = '';
+      if (status >= 300 && status < 400 && location) {
+        try {
+          nextUrl = new URL(location, currentUrl).toString();
+        } catch {
+          nextUrl = '';
+        }
+      }
+
+      // Capture Set-Cookie updates from redirects (e.g., CheckCookie / OSID refresh).
+      // If accounts.google.com redirects to the app host with OSID lacking Domain=, bind it to the app host.
+      const setPairs = extractSetCookiePairs(res.headers);
+      if (setPairs.length) {
+        let curHost = '.google.com';
+        try {
+          const parsedHost = new URL(currentUrl).hostname.toLowerCase();
+          curHost = parsedHost === 'accounts.google.com' || parsedHost === host ? parsedHost : '.google.com';
+        } catch {
+          // keep default
+        }
+        let nextHost = '';
+        if (nextUrl) {
+          try {
+            nextHost = new URL(nextUrl).hostname.toLowerCase();
+          } catch {
+            nextHost = '';
+          }
+        }
+        const normalizedPairs = setPairs.map((pair) => {
+          if (!pair.domain && (pair.name === 'OSID' || pair.name === '__Secure-OSID') && nextHost === host) {
+            return { ...pair, domain: host };
+          }
+          return pair;
+        });
+        updatedAny = applyUpdatedCookies(normalizedPairs, curHost) || updatedAny;
+      }
+
+      if (nextUrl) {
+        if (isAuthRedirectUrl(nextUrl) || isUnsupportedLocationUrl(nextUrl)) {
+          sawRedirectHost = nextUrl;
+          // Allow passive Google auth bounces (ServiceLogin / CheckCookie) to run and issue OSID
+          if (hop < maxHops - 1 && !isUnsupportedLocationUrl(nextUrl)) {
+            currentUrl = nextUrl;
+            continue;
+          }
+          currentUrl = nextUrl;
+          break;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      // Support fetch mocks that simulate redirects via res.url directly
+      if (res.url) {
+        currentUrl = res.url;
+      }
+      break;
+    }
+
+    if (updatedAny && typeof onCookiesRotated === 'function') {
+      try {
+        await onCookiesRotated(JSON.stringify({ cookies: auth.rawEntries }));
+      } catch {
+        // non-fatal persistence failure
+      }
+    }
+
+    return { res, finalUrl: currentUrl, sawRedirectHost };
   }
 
   async function rotateCookies({ force = false } = {}) {
@@ -769,34 +981,7 @@ export function createNotebookLmJsClient({
 
       const rotated = extractSetCookiePairs(res.headers);
       if (!rotated.length) return false;
-
-      for (const { name, value } of rotated) {
-        st.updatedCookies.set(name, value);
-        auth.jar.set(name, { value, priority: 5 });
-        auth.accountsJar.set(name, { value, priority: 5 });
-        const existing = auth.rawEntries.find((e) => e.name === name && (!e.domain || String(e.domain).includes('google.com')));
-        if (existing) {
-          existing.value = value;
-          existing.expires = -1;
-        } else {
-          auth.rawEntries.push({
-            name,
-            value,
-            domain: '.google.com',
-            path: '/',
-            secure: true,
-            httpOnly: true,
-            expires: -1,
-          });
-        }
-      }
-      auth.cookieHeader = Array.from(auth.jar.entries())
-        .map(([k, { value }]) => `${k}=${value}`)
-        .join('; ');
-      auth.accountsCookieHeader = Array.from(auth.accountsJar.entries())
-        .map(([k, { value }]) => `${k}=${value}`)
-        .join('; ');
-      auth.hasPsidts = auth.jar.has('__Secure-1PSIDTS') || auth.jar.has('__Secure-3PSIDTS');
+      applyUpdatedCookies(rotated, '.google.com');
 
       if (typeof onCookiesRotated === 'function') {
         try {
@@ -811,71 +996,128 @@ export function createNotebookLmJsClient({
     }
   }
 
+  function buildMissingCsrfMessage({ finalUrl, status, html, sawRedirectHost }) {
+    const target = sawRedirectHost || finalUrl || origin;
+    if (isUnsupportedLocationUrl(target)) {
+      return (
+        'Google returned ?location=unsupported from this server IP (common on cloud/datacenter hosts). ' +
+        'Download the updated Auto-Sync extension so your browser sends the live SNlM0e token directly.'
+      );
+    }
+    let hostLabel = '';
+    let pathLabel = '';
+    try {
+      const u = new URL(target);
+      hostLabel = u.hostname;
+      pathLabel = u.pathname;
+    } catch {
+      hostLabel = 'unknown';
+    }
+    const title = extractPageTitle(html);
+    const missing = [];
+    if (!auth.hasPsidts) missing.push('__Secure-1PSIDTS');
+    if (!auth.hasOsid) missing.push('OSID');
+    const detailParts = [
+      `HTTP ${status || 'unknown'}`,
+      `host=${hostLabel}${pathLabel && pathLabel !== '/' ? pathLabel : ''}`,
+      title ? `title="${title}"` : '',
+      `cookies=${auth.cookieNames.length}`,
+      missing.length ? `missing=${missing.join(',')}` : 'has_osid_and_psidts=true',
+    ].filter(Boolean);
+    return (
+      `Could not extract SNlM0e CSRF token from NotebookLM HTML (${detailParts.join(', ')}). ` +
+      'Make sure notebooklm.google.com is signed in (or update the Auto-Sync extension to sync the live browser token).'
+    );
+  }
+
   async function fetchTokens({ forceRefresh = false } = {}) {
     const cached = tokenCache.get(auth.fingerprint);
     if (!forceRefresh && cached && Date.now() - cached.fetchedAt < TOKEN_TTL_MS) {
       return cached;
     }
 
-    // Proactively keep __Secure-1PSIDTS fresh via Google's RotateCookies endpoint
-    if (!auth.hasPsidts || forceRefresh) {
-      await rotateCookies({ force: false });
-    } else {
+    // Only proactively rotate before GET / when the freshness cookie is missing.
+    // Freshly synced browser cookies already carry __Secure-1PSIDTS and should be tried first.
+    if (!auth.hasPsidts) {
       await rotateCookies({ force: false });
     }
 
-    let res = await doFetch(`${origin}/`, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: {
-        Cookie: auth.cookieHeader,
-        'User-Agent': DEFAULT_USER_AGENT,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': `${language},en;q=0.9`,
-      },
-    }, 25_000);
+    const candidates = [`${origin}/`, `${origin}/?authuser=0`];
+    let lastAttempt = { res: null, finalUrl: `${origin}/`, html: '', sawRedirectHost: '' };
 
-    // One automatic recovery attempt via RotateCookies if redirected to login
-    if (isAuthRedirectUrl(res.url) && autoRotate) {
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const { res, finalUrl, sawRedirectHost } = await fetchPageWithManualRedirects(candidates[idx]);
+      if (!res) continue;
+
+      const isRedirectedAuth = isAuthRedirectUrl(finalUrl) || isUnsupportedLocationUrl(finalUrl);
+      if (isRedirectedAuth) {
+        lastAttempt = { res, finalUrl, html: '', sawRedirectHost };
+        break;
+      }
+      if (!res.ok) {
+        lastAttempt = { res, finalUrl, html: '', sawRedirectHost };
+        continue;
+      }
+
+      const html = await res.text();
+      const csrfToken = extractWizField(html, 'SNlM0e');
+      if (csrfToken) {
+        const sessionId = extractWizField(html, 'FdrFJe') || '';
+        const buildLabel = extractWizField(html, 'cfb2h') || DEFAULT_BL;
+        const tokens = { csrfToken, sessionId, buildLabel, fetchedAt: Date.now() };
+        tokenCache.set(auth.fingerprint, tokens);
+        return tokens;
+      }
+      lastAttempt = { res, finalUrl, html, sawRedirectHost };
+    }
+
+    // One automatic recovery attempt via RotateCookies if redirected or missing SNlM0e
+    if (autoRotate) {
       const healed = await rotateCookies({ force: true });
       if (healed) {
-        res = await doFetch(`${origin}/`, {
-          method: 'GET',
-          redirect: 'follow',
-          headers: {
-            Cookie: auth.cookieHeader,
-            'User-Agent': DEFAULT_USER_AGENT,
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': `${language},en;q=0.9`,
-          },
-        }, 25_000);
+        const retry = await fetchPageWithManualRedirects(`${origin}/`);
+        const retryBlocked = isAuthRedirectUrl(retry.finalUrl) || isUnsupportedLocationUrl(retry.finalUrl);
+        if (retry.res && retry.res.ok && !retryBlocked) {
+          const html = await retry.res.text();
+          const csrfToken = extractWizField(html, 'SNlM0e');
+          if (csrfToken) {
+            const sessionId = extractWizField(html, 'FdrFJe') || '';
+            const buildLabel = extractWizField(html, 'cfb2h') || DEFAULT_BL;
+            const tokens = { csrfToken, sessionId, buildLabel, fetchedAt: Date.now() };
+            tokenCache.set(auth.fingerprint, tokens);
+            return tokens;
+          }
+          lastAttempt = { res: retry.res, finalUrl: retry.finalUrl, html, sawRedirectHost: retry.sawRedirectHost };
+        } else if (retry.res) {
+          lastAttempt = { res: retry.res, finalUrl: retry.finalUrl, html: '', sawRedirectHost: retry.sawRedirectHost };
+        }
       }
     }
 
-    if (isAuthRedirectUrl(res.url)) {
-      tokenCache.delete(auth.fingerprint);
+    // If the browser extension supplied live tokens from the user's own IP, verify & use them
+    // when the server's HTML fetch is blocked (e.g. ?location=unsupported on datacenter IPs).
+    if (validatedSeed && !forceRefresh) {
+      tokenCache.set(auth.fingerprint, validatedSeed);
+      return validatedSeed;
+    }
+
+    tokenCache.delete(auth.fingerprint);
+    if (isAuthRedirectUrl(lastAttempt.finalUrl)) {
       throw new NotebookLmAuthError(
         'Google redirected to sign-in — open NotebookLM in your browser with Auto-Sync enabled (or refresh NOTEBOOKLM_AUTH_JSON).'
       );
     }
-    if (!res.ok) {
-      throw new Error(`NotebookLM homepage returned HTTP ${res.status}.`);
+    if (lastAttempt.res && !lastAttempt.res.ok && !isUnsupportedLocationUrl(lastAttempt.finalUrl)) {
+      throw new Error(`NotebookLM homepage returned HTTP ${lastAttempt.res.status}.`);
     }
-
-    const html = await res.text();
-    const csrfToken = extractWizField(html, 'SNlM0e');
-    if (!csrfToken) {
-      tokenCache.delete(auth.fingerprint);
-      throw new NotebookLmAuthError(
-        'Could not extract SNlM0e CSRF token from NotebookLM HTML — cookies may be expired.'
-      );
-    }
-    const sessionId = extractWizField(html, 'FdrFJe') || '';
-    const buildLabel = extractWizField(html, 'cfb2h') || DEFAULT_BL;
-
-    const tokens = { csrfToken, sessionId, buildLabel, fetchedAt: Date.now() };
-    tokenCache.set(auth.fingerprint, tokens);
-    return tokens;
+    throw new NotebookLmAuthError(
+      buildMissingCsrfMessage({
+        finalUrl: lastAttempt.finalUrl,
+        status: lastAttempt.res?.status,
+        html: lastAttempt.html,
+        sawRedirectHost: lastAttempt.sawRedirectHost,
+      })
+    );
   }
 
   async function callRpc(rpcId, params, { sourcePath = '/', allowNull = false, _retried = false } = {}) {

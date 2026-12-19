@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,7 +47,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +67,8 @@ import com.example.ui.screens.assistant.StudyAssistantViewModel
 import com.example.ui.screens.assistant.StudyDataSnapshot
 import com.example.ui.screens.course_detail.CourseDetailScreen
 import com.example.ui.screens.courses.CoursesScreen
+import com.example.ui.screens.notebooklm.NotebookLmSyncScreen
+import com.example.ui.screens.notebooklm.NotebookLmSyncViewModel
 import com.example.ui.screens.todo.TodoProgressScreen
 import com.example.ui.theme.MintSageContainer
 import com.example.ui.theme.MintSagePrimary
@@ -98,7 +104,8 @@ private data class NavDestinationState(
 @Composable
 fun ClassSyncApp(
     viewModel: ClassroomViewModel = viewModel(),
-    assistantViewModel: StudyAssistantViewModel = viewModel()
+    assistantViewModel: StudyAssistantViewModel = viewModel(),
+    notebookLmSyncViewModel: NotebookLmSyncViewModel = viewModel()
 ) {
     val courses by viewModel.courses.collectAsState()
     val allAssignments by viewModel.allAssignments.collectAsState()
@@ -161,6 +168,7 @@ fun ClassSyncApp(
         selectedCourseId != null -> currentCourse?.name ?: "Course"
         selectedNavTab == 1 -> "To-Do & Progress"
         selectedNavTab == 2 -> "Study Assistant"
+        selectedNavTab == 3 -> "NotebookLM Sync"
         else -> "ClassSync"
     }
 
@@ -168,6 +176,7 @@ fun ClassSyncApp(
         selectedAssignmentId != null -> currentCourse?.name
         selectedCourseId != null -> currentCourse?.section?.takeIf { it.isNotBlank() }
         selectedNavTab == 2 -> "Gemini AI • ${courses.size} classes"
+        selectedNavTab == 3 -> "Mobile auto-sync for Hub"
         else -> null
     }
 
@@ -285,6 +294,30 @@ fun ClassSyncApp(
                             ),
                             modifier = Modifier.testTag("nav_item_assistant")
                         )
+                        NavigationBarItem(
+                            selected = selectedNavTab == 3,
+                            onClick = { selectedNavTab = 3 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selectedNavTab == 3) Icons.Filled.MenuBook else Icons.Outlined.MenuBook,
+                                    contentDescription = "NotebookLM Sync"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Notebook",
+                                    fontWeight = if (selectedNavTab == 3) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MintSageContainer,
+                                selectedIconColor = MintSagePrimary,
+                                selectedTextColor = MintSagePrimary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("nav_item_notebooklm")
+                        )
                     }
                 }
             }
@@ -370,6 +403,15 @@ fun ClassSyncApp(
                             onStopGenerating = { assistantViewModel.stopGenerating() },
                             onClearConversation = { assistantViewModel.clearConversation() },
                             onDismissError = { assistantViewModel.dismissError() }
+                        )
+                    }
+                    dest.navTab == 3 -> {
+                        val scope = rememberCoroutineScope()
+                        NotebookLmSyncScreen(
+                            viewModel = notebookLmSyncViewModel,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
                         )
                     }
                     else -> {
