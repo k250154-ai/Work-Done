@@ -81,6 +81,7 @@ import java.util.Date
 import java.util.Locale
 
 private val ALLOWED_WEBVIEW_HOSTS = setOf(
+    "notebook.google.com",
     "notebooklm.google.com",
     "accounts.google.com",
     "myaccount.google.com",

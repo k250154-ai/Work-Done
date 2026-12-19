@@ -1223,6 +1223,60 @@ try {
   assert.equal(failSyncResp.preservedExisting, true);
   assert.equal((await store.getEffectiveNotebookLmConfig()).authJson.includes('EXISTING_GOOD_SID'), true);
 
+  // 13. Gemini Notebook host (notebook.google.com) auto-detection & extension coverage
+  const { detectNotebookBaseUrlCandidates } = await import('../lib/notebooklm-js.js');
+  const nbCandidates = detectNotebookBaseUrlCandidates(JSON.stringify({
+    cookies: [
+      { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+      { name: 'OSID', value: 'NB_HOST_OSID', domain: 'notebook.google.com', path: '/' },
+    ],
+  }));
+  assert.equal(nbCandidates[0], 'https://notebook.google.com');
+  assert.equal(nbCandidates[1], 'https://notebooklm.google.com');
+
+  const manifestJson = JSON.parse(new TextDecoder().decode(extFiles['manifest.json']));
+  assert.ok(manifestJson.host_permissions.includes('https://notebook.google.com/*'));
+  assert.ok(bgSource.includes('https://notebook.google.com/'));
+
+  // Verify testNotebookLmConnection auto-detects and stores https://notebook.google.com when legacy host redirects to sign-in
+  clearNotebookLmTokenCache();
+  const prevGlobalFetch = globalThis.fetch;
+  globalThis.fetch = async (urlStr) => {
+    const u = new URL(String(urlStr));
+    if (u.hostname === 'notebooklm.google.com') {
+      return new Response('', { status: 302, headers: { location: 'https://accounts.google.com/v3/signin/identifier' } });
+    }
+    if (u.hostname === 'notebook.google.com' && u.pathname === '/') {
+      return new Response('<script>WIZ_global_data={"SNlM0e":"NB_NEW_CSRF","FdrFJe":"321","cfb2h":"bl_new"};</script>', { status: 200 });
+    }
+    if (u.hostname === 'notebook.google.com' && u.pathname === '/_/LabsTailwindUi/data/batchexecute') {
+      return new Response(wrapBatch(u.searchParams.get('rpcids'), [[['Linear Algebra', [], 'nb-la-1']]]), { status: 200 });
+    }
+    if (u.pathname === '/RotateCookies') return new Response('', { status: 204 });
+    return prevGlobalFetch(urlStr);
+  };
+  try {
+    const newHostSync = await (
+      await realFetch(`${origin}/api/admin/notebooklm/sync-cookies`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-sync-token': tok2.token },
+        body: JSON.stringify({
+          cookies: [
+            { name: 'SID', value: 'S_OK', domain: '.google.com', path: '/' },
+            { name: '__Secure-1PSIDTS', value: 'TS_OK', domain: '.google.com', path: '/' },
+            { name: 'OSID', value: 'NB_HOST_OSID', domain: 'notebook.google.com', path: '/' },
+          ],
+        }),
+      })
+    ).json();
+    assert.equal(newHostSync.ok, true);
+    assert.equal(newHostSync.baseUrl, 'https://notebook.google.com');
+    assert.equal(newHostSync.notebookCount, 1);
+    assert.equal((await store.getEffectiveNotebookLmConfig()).baseUrl, 'https://notebook.google.com');
+  } finally {
+    globalThis.fetch = prevGlobalFetch;
+  }
+
   console.log('PASS');
 } finally {
   srv.closeAllConnections();

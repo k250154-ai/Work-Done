@@ -32,6 +32,7 @@ const DEFAULT_STATE = () => ({
   },
   notebooklm: {
     mode: 'auto', // auto | js | service-binding | remote | local | none
+    baseUrl: '', // https://notebook.google.com or https://notebooklm.google.com (auto-detected)
     bridgeUrl: '',
     bridgeSecret: '',
     authJson: '', // stored strictly server-side, never returned in API responses
@@ -795,10 +796,25 @@ class TelemetryAndAuthStore {
   }
 
   // ---- NotebookLM (teng-lin/notebooklm-py) Config ----
-  async saveNotebookLmConfig({ mode, bridgeUrl, bridgeSecret, authJson } = {}) {
+  async saveNotebookLmConfig({ mode, baseUrl, bridgeUrl, bridgeSecret, authJson } = {}) {
     await this.ensureLoaded();
     const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
     const nextMode = mode && NOTEBOOKLM_MODES.has(String(mode)) ? String(mode) : (prev.mode || 'auto');
+    let nextBaseUrl = prev.baseUrl || '';
+    if (baseUrl !== undefined) {
+      const trimmedBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+      if (trimmedBase) {
+        const parsedBase = new URL(trimmedBase);
+        const isLoopback =
+          parsedBase.hostname === 'localhost' || parsedBase.hostname === '127.0.0.1' || parsedBase.hostname === '::1';
+        if (parsedBase.protocol !== 'https:' && !(parsedBase.protocol === 'http:' && isLoopback)) {
+          throw new Error('Notebook base URL must use https:// (or http://localhost for local dev).');
+        }
+        nextBaseUrl = parsedBase.origin;
+      } else {
+        nextBaseUrl = '';
+      }
+    }
     let nextUrl = prev.bridgeUrl || '';
     if (bridgeUrl !== undefined) {
       const trimmed = String(bridgeUrl || '').trim().replace(/\/+$/, '');
@@ -828,6 +844,7 @@ class TelemetryAndAuthStore {
     this.state.notebooklm = {
       ...prev,
       mode: nextMode,
+      baseUrl: nextBaseUrl,
       bridgeUrl: nextUrl,
       bridgeSecret: bridgeSecret !== undefined ? String(bridgeSecret || '').trim() : (prev.bridgeSecret || ''),
       authJson: nextAuthJson,
@@ -835,12 +852,13 @@ class TelemetryAndAuthStore {
     this._schedulePersist(true);
   }
 
-  async updateNotebookLmHealth({ status, runtimeLabel, notebookCount, lastSyncedAt, lastRotatedAt } = {}) {
+  async updateNotebookLmHealth({ status, runtimeLabel, notebookCount, baseUrl, lastSyncedAt, lastRotatedAt } = {}) {
     await this.ensureLoaded();
     const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
     this.state.notebooklm = {
       ...prev,
       lastStatus: status || prev.lastStatus || 'unconfigured',
+      baseUrl: baseUrl !== undefined ? String(baseUrl || '') : (prev.baseUrl || ''),
       runtimeLabel: runtimeLabel !== undefined ? String(runtimeLabel || '') : prev.runtimeLabel,
       notebookCount: typeof notebookCount === 'number' ? notebookCount : prev.notebookCount,
       lastSyncedAt: typeof lastSyncedAt === 'number' ? lastSyncedAt : prev.lastSyncedAt || null,
@@ -909,6 +927,7 @@ class TelemetryAndAuthStore {
     return {
       requestedMode,
       transport: resolvedTransport,
+      baseUrl: n.baseUrl || getEnv('NOTEBOOKLM_BASE_URL') || '',
       bridgeUrl,
       bridgeSecret,
       authJson,

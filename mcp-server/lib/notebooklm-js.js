@@ -11,6 +11,11 @@
  */
 
 const DEFAULT_BASE_URL = 'https://notebooklm.google.com';
+export const NOTEBOOK_BASE_URLS = Object.freeze([
+  'https://notebooklm.google.com',
+  'https://notebook.google.com',
+]);
+const ALLOWED_NOTEBOOK_HOSTS = new Set(['notebooklm.google.com', 'notebook.google.com']);
 const DEFAULT_BL = 'boq_labs-tailwind-frontend_20260401.00_p0';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
@@ -106,6 +111,7 @@ const TRUSTED_MEDIA_HOST_SUFFIXES = [
   '.google.com',
   '.googlevideo.com',
   'notebooklm.google.com',
+  'notebook.google.com',
 ];
 
 const tokenCache = new Map(); // fingerprint -> { csrfToken, sessionId, buildLabel, fetchedAt }
@@ -160,6 +166,68 @@ function normalizeBaseUrl(rawUrl) {
     throw new Error('NotebookLM base URL must use https:// (or http://localhost for testing).');
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+/**
+ * Returns ordered candidate base URLs (e.g., https://notebook.google.com vs https://notebooklm.google.com)
+ * based on explicit preference, browser-reported origin, and host-specific OSID cookies.
+ */
+export function detectNotebookBaseUrlCandidates(authJson, { preferredBaseUrl = '', seedOrigin = '' } = {}) {
+  const out = [];
+  const add = (raw) => {
+    const clean = String(raw || '').trim().replace(/\/+$/, '');
+    if (!clean) return;
+    try {
+      const origin = new URL(clean).origin;
+      if (!out.includes(origin)) out.push(origin);
+    } catch {
+      // ignore invalid URL
+    }
+  };
+
+  if (preferredBaseUrl) {
+    add(preferredBaseUrl);
+  }
+  if (seedOrigin) {
+    try {
+      const parsed = new URL(seedOrigin);
+      if (ALLOWED_NOTEBOOK_HOSTS.has(parsed.hostname.toLowerCase())) {
+        add(parsed.origin);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Inspect raw cookies to prioritize whichever host actually carries OSID / __Secure-OSID
+  try {
+    const parsed = JSON.parse(String(authJson || '{}'));
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.cookies) ? parsed.cookies : [];
+    const hasHostCookie = (h) =>
+      list.some((c) => {
+        const d = String(c?.domain || '').toLowerCase().replace(/^\./, '');
+        const n = String(c?.name || '');
+        return d === h && (n === 'OSID' || n === '__Secure-OSID' || n.startsWith('__Host-'));
+      });
+    const hasNewHost = hasHostCookie('notebook.google.com');
+    const hasLegacyHost = hasHostCookie('notebooklm.google.com');
+    if (hasNewHost && !hasLegacyHost) {
+      add('https://notebook.google.com');
+      add('https://notebooklm.google.com');
+    } else if (hasLegacyHost && !hasNewHost) {
+      add('https://notebooklm.google.com');
+      add('https://notebook.google.com');
+    } else if (hasNewHost && hasLegacyHost) {
+      add('https://notebook.google.com');
+      add('https://notebooklm.google.com');
+    }
+  } catch {
+    // ignore non-JSON cookie header
+  }
+
+  add('https://notebooklm.google.com');
+  add('https://notebook.google.com');
+  return out;
 }
 
 function isRootPath(cookiePath) {
@@ -1025,8 +1093,8 @@ export function createNotebookLmJsClient({
       missing.length ? `missing=${missing.join(',')}` : 'has_osid_and_psidts=true',
     ].filter(Boolean);
     return (
-      `Could not extract SNlM0e CSRF token from NotebookLM HTML (${detailParts.join(', ')}). ` +
-      'Make sure notebooklm.google.com is signed in (or update the Auto-Sync extension to sync the live browser token).'
+      `Could not extract SNlM0e CSRF token from Notebook HTML (${detailParts.join(', ')}). ` +
+      'Make sure notebook.google.com (or notebooklm.google.com) is signed in and update the Auto-Sync extension to sync the live browser token.'
     );
   }
 
@@ -1187,9 +1255,11 @@ export function createNotebookLmJsClient({
         ok: true,
         authOk: true,
         runtime: 'notebooklm-js',
+        baseUrl: origin,
         hasBuildLabel: Boolean(tokens.buildLabel),
         cookieCount: auth.cookieNames.length,
         hasPsidts: auth.hasPsidts,
+        hasOsid: auth.hasOsid,
       };
     },
 

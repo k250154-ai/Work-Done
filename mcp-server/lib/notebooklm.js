@@ -7,6 +7,7 @@ import { getDriveFileMeta, getDriveFileRawBytes } from './classroom.js';
 import {
   clearNotebookLmTokenCache,
   createNotebookLmJsClient,
+  detectNotebookBaseUrlCandidates,
   NotebookLmAuthError,
 } from './notebooklm-js.js';
 import { getEnv, getNotebookLmServiceBinding, isCloudflareRuntime } from './runtime.js';
@@ -64,8 +65,13 @@ function ensureConfiguredError(cfg) {
   return null;
 }
 
-async function dispatchJsClient(routePath, { method = 'GET', body = null, rawResponse = false, seedTokens = null } = {}, cfg) {
-  const baseUrl = getEnv('NOTEBOOKLM_BASE_URL') || 'https://notebooklm.google.com';
+async function dispatchJsClient(routePath, { method = 'GET', body = null, rawResponse = false, seedTokens = null, baseUrlOverride = '' } = {}, cfg) {
+  const baseUrl =
+    baseUrlOverride ||
+    cfg.baseUrl ||
+    getEnv('NOTEBOOKLM_BASE_URL') ||
+    detectNotebookBaseUrlCandidates(cfg.authJson, { seedOrigin: seedTokens?.origin || '' })[0] ||
+    'https://notebooklm.google.com';
   const client = createNotebookLmJsClient({
     authJson: cfg.authJson,
     baseUrl,
@@ -215,7 +221,7 @@ async function callLocalPython(action, payload, cfg) {
   });
 }
 
-async function bridgeFetch(routePath, { method = 'GET', body = null, rawResponse = false, timeoutMs = 45_000, authJsonOverride = '', seedTokens = null } = {}) {
+async function bridgeFetch(routePath, { method = 'GET', body = null, rawResponse = false, timeoutMs = 45_000, authJsonOverride = '', seedTokens = null, baseUrlOverride = '' } = {}) {
   const baseCfg = await store.getEffectiveNotebookLmConfig();
   const cfg = authJsonOverride
     ? { ...baseCfg, transport: 'js', authJson: authJsonOverride, isOverride: true }
@@ -224,7 +230,7 @@ async function bridgeFetch(routePath, { method = 'GET', body = null, rawResponse
   if (notCfgErr) throw notCfgErr;
 
   if (cfg.transport === 'js') {
-    return dispatchJsClient(routePath, { method, body, rawResponse, seedTokens }, cfg);
+    return dispatchJsClient(routePath, { method, body, rawResponse, seedTokens, baseUrlOverride }, cfg);
   }
 
   if (cfg.transport === 'local') {
@@ -302,22 +308,79 @@ function invalidateNotebookCache(notebookId = '') {
 }
 
 export async function testNotebookLmConnection({ authJsonOverride = '', seedTokens = null, persistHealth = true } = {}) {
+  const cfg = await store.getEffectiveNotebookLmConfig();
+  const effectiveAuth = authJsonOverride || cfg.authJson;
+  const isJsMode = Boolean(authJsonOverride) || cfg.transport === 'js';
+
+  if (isJsMode) {
+    const candidates = detectNotebookBaseUrlCandidates(effectiveAuth, {
+      preferredBaseUrl: getEnv('NOTEBOOKLM_BASE_URL') || (authJsonOverride ? '' : cfg.baseUrl),
+      seedOrigin: seedTokens?.origin || '',
+    });
+    let lastError = '';
+    for (const candidateBase of candidates) {
+      try {
+        const health = await bridgeFetch('/health', {
+          timeoutMs: 20_000,
+          authJsonOverride,
+          seedTokens,
+          baseUrlOverride: candidateBase,
+        });
+        let notebookCount = null;
+        let listError = '';
+        try {
+          const list = await bridgeFetch('/notebooks', {
+            timeoutMs: 25_000,
+            authJsonOverride,
+            seedTokens,
+            baseUrlOverride: candidateBase,
+          });
+          notebookCount = Array.isArray(list) ? list.length : list?.notebooks?.length ?? null;
+        } catch (err) {
+          listError = String(err?.message || err);
+        }
+        const ok = health?.authOk !== false && (!seedTokens || notebookCount !== null);
+        if (ok) {
+          if (persistHealth) {
+            await store.updateNotebookLmHealth({
+              status: 'connected',
+              baseUrl: candidateBase,
+              runtimeLabel: health?.runtime || 'notebooklm-js',
+              notebookCount,
+            });
+          }
+          return {
+            ok: true,
+            status: 'connected',
+            baseUrl: candidateBase,
+            runtime: health?.runtime || 'notebooklm-js',
+            authOk: true,
+            notebookCount,
+          };
+        }
+        lastError = listError || `Authentication failed on ${candidateBase}.`;
+      } catch (err) {
+        lastError = String(err?.message || err);
+      }
+    }
+    const status = /auth|cookie|401|403|csrf|snlm0e|unsupported|sign-in/i.test(lastError) ? 'auth_expired' : 'unreachable';
+    if (persistHealth) {
+      await store.updateNotebookLmHealth({ status });
+    }
+    return { ok: false, status, error: lastError || 'Could not connect to NotebookLM / Gemini Notebook.' };
+  }
+
   try {
     const health = await bridgeFetch('/health', { timeoutMs: 20_000, authJsonOverride, seedTokens });
     let notebookCount = null;
     let listError = '';
     try {
-      const list = authJsonOverride
-        ? await bridgeFetch('/notebooks', { timeoutMs: 25_000, authJsonOverride, seedTokens })
-        : await listNotebooksData({ bypassCache: true });
+      const list = await listNotebooksData({ bypassCache: true });
       notebookCount = Array.isArray(list) ? list.length : list?.notebooks?.length ?? null;
     } catch (err) {
       listError = String(err?.message || err);
     }
-    const status =
-      health?.authOk === false || (seedTokens && notebookCount === null)
-        ? 'auth_expired'
-        : 'connected';
+    const status = health?.authOk === false ? 'auth_expired' : 'connected';
     if (persistHealth) {
       await store.updateNotebookLmHealth({
         status,

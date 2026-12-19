@@ -152,9 +152,10 @@ class NotebookLmSyncViewModel(application: Application) : AndroidViewModel(appli
 
     fun hasGoogleSessionCookies(): Boolean {
         val cm = CookieManager.getInstance()
+        val nbHeader = cm.getCookie("https://notebook.google.com/").orEmpty()
         val nlmHeader = cm.getCookie("https://notebooklm.google.com/").orEmpty()
         val googleHeader = cm.getCookie("https://google.com/").orEmpty()
-        val combined = "$nlmHeader; $googleHeader"
+        val combined = "$nbHeader; $nlmHeader; $googleHeader"
         return combined.contains("SID=") ||
             combined.contains("__Secure-1PSID=") ||
             combined.contains("__Secure-3PSID=")
@@ -163,7 +164,7 @@ class NotebookLmSyncViewModel(application: Application) : AndroidViewModel(appli
     fun onWebViewNotebookLmLoaded(url: String) {
         if (_uiState.value.autoSyncedCurrentSession || _uiState.value.isSyncing) return
         val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
-        if (host != "notebooklm.google.com") return
+        if (host != "notebook.google.com" && host != "notebooklm.google.com") return
         if (!hasGoogleSessionCookies()) return
         _uiState.update { it.copy(autoSyncedCurrentSession = true) }
         syncCookiesNow(closeOnSuccess = true)
@@ -301,14 +302,15 @@ class NotebookLmSyncViewModel(application: Application) : AndroidViewModel(appli
         val dedup = LinkedHashMap<String, JSONObject>()
 
         val targets = listOf(
-            "https://notebooklm.google.com/" to ".google.com",
+            "https://notebook.google.com/" to "notebook.google.com",
+            "https://notebooklm.google.com/" to "notebooklm.google.com",
             "https://google.com/" to ".google.com",
             "https://accounts.google.com/" to "accounts.google.com"
         )
         for ((url, domain) in targets) {
             val rawHeader = cm.getCookie(url).orEmpty()
             if (rawHeader.isBlank()) continue
-            val hostOverride = if (url.contains("notebooklm.google.com")) "notebooklm.google.com" else domain
+            val hostOverride = domain
             for (part in rawHeader.split(';')) {
                 val eq = part.indexOf('=')
                 if (eq <= 0) continue

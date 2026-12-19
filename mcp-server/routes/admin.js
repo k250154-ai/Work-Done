@@ -121,6 +121,7 @@ export default async function handler(req, res) {
             csrfToken: String(body.pageTokens.csrfToken || '').trim(),
             sessionId: String(body.pageTokens.sessionId || '').trim(),
             buildLabel: String(body.pageTokens.buildLabel || '').trim(),
+            origin: String(body.pageTokens.origin || '').trim(),
           }
         : null;
       const parsed = parseNotebookLmAuth(rawAuth);
@@ -133,11 +134,16 @@ export default async function handler(req, res) {
 
       let preservedExisting = false;
       if (test.ok || !(prevStatus.hasAuthJson && prevStatus.status === 'connected')) {
-        await store.saveNotebookLmConfig({ mode: 'auto', authJson: rawAuth });
+        await store.saveNotebookLmConfig({
+          mode: 'auto',
+          baseUrl: test.baseUrl || seedTokens?.origin || undefined,
+          authJson: rawAuth,
+        });
         clearNotebookLmTokenCache();
         classroomCache.clear('nlm:');
         await store.updateNotebookLmHealth({
           status: test.status,
+          baseUrl: test.baseUrl || undefined,
           runtimeLabel: test.runtime || 'notebooklm-js',
           notebookCount: test.notebookCount ?? undefined,
           lastSyncedAt: Date.now(),
@@ -149,6 +155,7 @@ export default async function handler(req, res) {
       return sendJson(res, 200, {
         ok: test.ok,
         status: test.status,
+        baseUrl: test.baseUrl || undefined,
         cookieCount: parsed.cookieNames.length,
         hasPsidts: parsed.hasPsidts,
         hasOsid: parsed.hasOsid,

@@ -20,6 +20,7 @@ export function buildNotebookLmExtensionFiles({ defaultHubUrl = '' } = {}) {
     permissions: ['cookies', 'storage', 'alarms'],
     host_permissions: [
       'https://*.google.com/*',
+      'https://notebook.google.com/*',
       'https://notebooklm.google.com/*',
       'https://accounts.google.com/*',
       'https://*/*',
@@ -85,35 +86,47 @@ function extractWiz(html, key) {
 }
 
 async function extractBrowserPageTokens() {
-  try {
-    const res = await fetch('https://notebooklm.google.com/', {
-      method: 'GET',
-      credentials: 'include',
-      redirect: 'follow',
-    });
-    if (!res.ok) return null;
-    const html = await res.text();
-    const csrfToken = extractWiz(html, 'SNlM0e');
-    if (!csrfToken) return null;
-    return {
-      csrfToken,
-      sessionId: extractWiz(html, 'FdrFJe'),
-      buildLabel: extractWiz(html, 'cfb2h'),
-    };
-  } catch {
-    return null;
+  const hosts = ['https://notebook.google.com/', 'https://notebooklm.google.com/'];
+  for (const url of hosts) {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'follow',
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+      const csrfToken = extractWiz(html, 'SNlM0e');
+      if (!csrfToken) continue;
+      let origin = '';
+      try {
+        origin = new URL(res.url || url).origin;
+      } catch {
+        origin = new URL(url).origin;
+      }
+      return {
+        csrfToken,
+        sessionId: extractWiz(html, 'FdrFJe'),
+        buildLabel: extractWiz(html, 'cfb2h'),
+        origin,
+      };
+    } catch {
+      // try next host
+    }
   }
+  return null;
 }
 
 async function gatherGoogleCookies() {
-  const [g, nlm, acc] = await Promise.all([
+  const [g, nb, nlm, acc] = await Promise.all([
     chrome.cookies.getAll({ domain: 'google.com' }),
+    chrome.cookies.getAll({ url: 'https://notebook.google.com/' }),
     chrome.cookies.getAll({ url: 'https://notebooklm.google.com/' }),
     chrome.cookies.getAll({ url: 'https://accounts.google.com/' }),
   ]);
   const nowSec = Date.now() / 1000;
   const dedup = new Map();
-  for (const c of [...g, ...nlm, ...acc]) {
+  for (const c of [...g, ...nb, ...nlm, ...acc]) {
     if (!c || !c.name || !c.value) continue;
     if (c.path && c.path !== '/') continue;
     if (c.expirationDate && c.expirationDate < nowSec) continue;
@@ -152,7 +165,7 @@ async function syncNow(reason = 'manual') {
     ]);
     const hasSid = cookies.some((c) => c.name === 'SID' || c.name === '__Secure-1PSID' || c.name === '__Secure-3PSID');
     if (!hasSid) {
-      const msg = 'Open notebooklm.google.com and sign in to Google first.';
+      const msg = 'Open notebook.google.com (or notebooklm.google.com) and sign in to Google first.';
       await chrome.storage.local.set({ lastStatus: 'signed_out', lastMessage: msg, lastSyncAt: Date.now() });
       return { ok: false, error: msg };
     }
