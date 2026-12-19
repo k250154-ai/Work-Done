@@ -9,6 +9,19 @@ import {
   warmClassroomCache,
 } from '../lib/classroom.js';
 import {
+  addClassroomFileToNotebookData,
+  addNotebookSourceData,
+  askNotebookData,
+  clearNotebookLmTokenCache,
+  createNotebookData,
+  generateAudioOverviewData,
+  getNotebookArtifactsData,
+  getNotebookData,
+  listNotebooksData,
+  readNotebookSourceData,
+  testNotebookLmConnection,
+} from '../lib/notebooklm.js';
+import {
   applyCors,
   clearAdminCookieHeader,
   clearOAuthCookieHeader,
@@ -17,12 +30,14 @@ import {
   getAdminUsername,
   inferOrigin,
   isAdminAuthorized,
+  isSameOriginMutationAllowed,
   readJsonBody,
   readOAuthCookie,
   sendJson,
   sendJsonCompressed,
   verifyAdminCredentials,
 } from '../lib/http.js';
+import { getEnv, isCloudflareRuntime } from '../lib/runtime.js';
 import { store } from '../lib/store.js';
 
 function getPathname(req) {
@@ -41,13 +56,16 @@ export default async function handler(req, res) {
   // Public session status check (never leaks secrets)
   if (pathname === '/api/admin/session' && req.method === 'GET') {
     const oauth = await store.getOAuthStatus();
+    const notebooklm = await store.getNotebookLmStatus();
     return sendJson(res, 200, {
       authenticated: isAdminAuthorized(req),
       authRequired: true,
       expectedUsername: getAdminUsername(),
       oauth,
+      notebooklm,
+      runtime: isCloudflareRuntime() ? 'cloudflare-workers' : 'node',
       origin,
-      masterConfigured: Boolean(process.env.MCP_SECRET),
+      masterConfigured: Boolean(getEnv('MCP_SECRET')),
     });
   }
 
@@ -76,13 +94,20 @@ export default async function handler(req, res) {
     });
   }
 
+  if (!isSameOriginMutationAllowed(req)) {
+    return sendJson(res, 403, {
+      error: 'csrf_blocked',
+      message: 'Cross-origin state-changing requests are blocked.',
+    });
+  }
+
   try {
     // ---- Bot Connectors CRUD ----
     if (pathname === '/api/admin/bots' && req.method === 'GET') {
       const bots = await store.listBots();
       return sendJson(res, 200, {
         bots,
-        masterConfigured: Boolean(process.env.MCP_SECRET),
+        masterConfigured: Boolean(getEnv('MCP_SECRET')),
       });
     }
 
@@ -191,12 +216,21 @@ export default async function handler(req, res) {
     if (pathname === '/api/admin/oauth/env-export' && req.method === 'GET') {
       const cfg = await store.getEffectiveGoogleConfig();
       const lines = [
-        `MCP_SECRET=${process.env.MCP_SECRET || '<pick-one-secret-for-bots>'}`,
+        `MCP_SECRET=${getEnv('MCP_SECRET') || '<pick-one-secret-for-bots>'}`,
         `GOOGLE_CLIENT_ID=${cfg.clientId || ''}`,
         `GOOGLE_CLIENT_SECRET=${cfg.clientSecret || ''}`,
         `GOOGLE_REFRESH_TOKEN=${cfg.refreshToken || ''}`,
       ];
-      return sendJson(res, 200, { envText: lines.join('\n') });
+      const wranglerCmds = [
+        'npx wrangler secret put MCP_SECRET',
+        'npx wrangler secret put GOOGLE_CLIENT_ID',
+        'npx wrangler secret put GOOGLE_CLIENT_SECRET',
+        'npx wrangler secret put GOOGLE_REFRESH_TOKEN',
+      ];
+      return sendJson(res, 200, {
+        envText: lines.join('\n'),
+        wranglerCommands: wranglerCmds.join('\n'),
+      });
     }
 
     if (pathname === '/api/admin/oauth/disconnect' && req.method === 'POST') {
@@ -205,6 +239,208 @@ export default async function handler(req, res) {
       classroomCache.clear();
       res.setHeader('Set-Cookie', clearOAuthCookieHeader());
       return sendJson(res, 200, { ok: true, oauth: await store.getOAuthStatus() });
+    }
+
+    // ---- NotebookLM (teng-lin/notebooklm-py) Config & Status ----
+    if (pathname === '/api/admin/notebooklm/status' && req.method === 'GET') {
+      return sendJson(res, 200, { notebooklm: await store.getNotebookLmStatus() });
+    }
+
+    if (pathname === '/api/admin/notebooklm/config' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      try {
+        await store.saveNotebookLmConfig({
+          mode: body?.mode,
+          bridgeUrl: body?.bridgeUrl,
+          bridgeSecret: body?.bridgeSecret !== '' || body?.clearSecret ? body?.bridgeSecret : undefined,
+          authJson: body?.authJson !== '' || body?.clearAuthJson ? body?.authJson : undefined,
+        });
+      } catch (e) {
+        return sendJson(res, 400, { error: 'invalid_config', message: String(e?.message || e) });
+      }
+      clearNotebookLmTokenCache();
+      classroomCache.clear('nlm:');
+      return sendJson(res, 200, { ok: true, notebooklm: await store.getNotebookLmStatus() });
+    }
+
+    if (pathname === '/api/admin/notebooklm/test' && req.method === 'POST') {
+      const test = await testNotebookLmConnection();
+      return sendJson(res, 200, { ...test, notebooklm: await store.getNotebookLmStatus() });
+    }
+
+    if (pathname === '/api/admin/notebooklm/disconnect' && req.method === 'POST') {
+      await store.clearNotebookLmConfig();
+      clearNotebookLmTokenCache();
+      classroomCache.clear('nlm:');
+      return sendJson(res, 200, { ok: true, notebooklm: await store.getNotebookLmStatus() });
+    }
+
+    if (pathname === '/api/admin/notebooklm/env-export' && req.method === 'GET') {
+      const cfg = await store.getEffectiveNotebookLmConfig();
+      const lines = [
+        '# Built-in pure JS mode (recommended — works on Vercel & Cloudflare, zero Python!):',
+        `NOTEBOOKLM_MODE=${cfg.requestedMode || 'auto'}`,
+        `NOTEBOOKLM_AUTH_JSON=${cfg.hasAuthJson ? '<stored-server-side-do-not-expose>' : '<contents-of-storage_state.json>'}`,
+        '',
+        '# Optional external Python bridge overrides (only if not using Built-in JS):',
+        ...(cfg.bridgeUrl ? [`NOTEBOOKLM_BRIDGE_URL=${cfg.bridgeUrl}`] : ['# NOTEBOOKLM_BRIDGE_URL=https://<your-bridge>.workers.dev']),
+        ...(cfg.hasBridgeSecret ? ['NOTEBOOKLM_BRIDGE_SECRET=<configured-in-store-or-env>'] : ['# NOTEBOOKLM_BRIDGE_SECRET=<generate-random-secret>']),
+      ];
+      const wranglerCmds = [
+        '# Vercel (Environment Variables or CLI):',
+        'npx vercel env add NOTEBOOKLM_AUTH_JSON production',
+        '',
+        '# Cloudflare Workers (single deployment, zero Python):',
+        'npx wrangler secret put NOTEBOOKLM_AUTH_JSON',
+      ];
+      return sendJson(res, 200, {
+        envText: lines.join('\n'),
+        wranglerCommands: wranglerCmds.join('\n'),
+      });
+    }
+
+    // ---- NotebookLM Web Preview Proxy ----
+    if (pathname.startsWith('/api/admin/notebooklm/notebooks')) {
+      const sp = url.searchParams;
+      const bypassCache = sp.get('refresh') === 'true';
+      const started = Date.now();
+
+      const runNlmPreview = async (operation, targetSummary, statusCode, fn) => {
+        try {
+          const { result, trace } = await runWithCacheTrace(fn);
+          const latencyMs = Date.now() - started;
+          const cacheStatus = summarizeTrace(trace);
+          const bytesOut = sendJsonCompressed(
+            req,
+            res,
+            statusCode,
+            { data: result, meta: { cacheStatus, latencyMs } },
+            { 'X-Cache': cacheStatus, 'X-Latency-Ms': latencyMs }
+          );
+          void store.recordUsage({
+            botId: 'web-console',
+            botName: 'Web Preview',
+            platform: 'web',
+            transport: 'web-preview',
+            operation,
+            targetSummary,
+            statusCode,
+            latencyMs,
+            cacheStatus,
+            bytesOut,
+            clientHint: 'ClassSync Web',
+          });
+        } catch (e) {
+          const latencyMs = Date.now() - started;
+          void store.recordUsage({
+            botId: 'web-console',
+            botName: 'Web Preview',
+            platform: 'web',
+            transport: 'web-preview',
+            operation,
+            targetSummary,
+            statusCode: 500,
+            latencyMs,
+            cacheStatus: 'BYPASS',
+            bytesOut: 0,
+            clientHint: 'ClassSync Web',
+            errorMessage: String(e?.message || e),
+          });
+          sendJson(res, 500, { error: String(e?.message || e) });
+        }
+      };
+
+      if (pathname === '/api/admin/notebooklm/notebooks' && req.method === 'GET') {
+        return runNlmPreview('list_notebooks', sp.get('query') || 'all', 200, () =>
+          listNotebooksData({ query: sp.get('query') || undefined, bypassCache })
+        );
+      }
+      if (pathname === '/api/admin/notebooklm/notebooks' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return runNlmPreview('create_notebook', body?.title || 'new', 201, () =>
+          createNotebookData({ title: body?.title })
+        );
+      }
+
+      const srcMatch = /^\/api\/admin\/notebooklm\/notebooks\/([^/]+)\/sources\/([^/]+)$/.exec(pathname);
+      if (srcMatch && req.method === 'GET') {
+        const notebookId = decodeURIComponent(srcMatch[1]);
+        const sourceId = decodeURIComponent(srcMatch[2]);
+        const maxChars = Number.parseInt(sp.get('max_chars') || '60000', 10) || 60000;
+        return runNlmPreview('read_notebook_source', `src:${sourceId}`, 200, () =>
+          readNotebookSourceData({ notebookId, sourceId, max_chars: maxChars, bypassCache })
+        );
+      }
+
+      const subMatch = /^\/api\/admin\/notebooklm\/notebooks\/([^/]+)\/(sources|from-classroom|ask|artifacts|audio)$/.exec(pathname);
+      if (subMatch) {
+        const notebookId = decodeURIComponent(subMatch[1]);
+        const sub = subMatch[2];
+        if (sub === 'sources' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return runNlmPreview('add_notebook_source', `nb:${notebookId}`, 201, () =>
+            addNotebookSourceData({
+              notebookId,
+              kind: body?.kind || 'url',
+              url: body?.url,
+              title: body?.title,
+              text: body?.text,
+            })
+          );
+        }
+        if (sub === 'from-classroom' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return runNlmPreview('add_classroom_file_to_notebook', `file:${body?.fileId || ''}`, 201, () =>
+            addClassroomFileToNotebookData({
+              notebookId,
+              fileId: body?.fileId,
+              title: body?.title,
+            })
+          );
+        }
+        if (sub === 'ask' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return runNlmPreview('ask_notebook', `nb:${notebookId}`, 200, () =>
+            askNotebookData({
+              notebookId,
+              question: body?.question,
+              conversationId: body?.conversationId || null,
+            })
+          );
+        }
+        if (sub === 'artifacts' && req.method === 'GET') {
+          return runNlmPreview('get_notebook_artifacts', `nb:${notebookId}`, 200, async () => {
+            const data = await getNotebookArtifactsData({ notebookId, bypassCache });
+            return {
+              ...data,
+              artifacts: (data.artifacts || []).map((a) => ({
+                ...a,
+                adminDownloadPath: `/api/admin/notebooklm/notebooks/${encodeURIComponent(notebookId)}/artifacts/${encodeURIComponent(a.id)}/download`,
+              })),
+            };
+          });
+        }
+        if (sub === 'audio' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return runNlmPreview('generate_audio_overview', `nb:${notebookId}`, 202, () =>
+            generateAudioOverviewData({
+              notebookId,
+              format: body?.format || 'deep_dive',
+              length: body?.length || 'default',
+              instructions: body?.instructions || '',
+              language: body?.language || 'en',
+            })
+          );
+        }
+      }
+
+      const nbMatch = /^\/api\/admin\/notebooklm\/notebooks\/([^/]+)$/.exec(pathname);
+      if (nbMatch && req.method === 'GET') {
+        const notebookId = decodeURIComponent(nbMatch[1]);
+        return runNlmPreview('get_notebook', `nb:${notebookId}`, 200, () =>
+          getNotebookData({ notebookId, bypassCache })
+        );
+      }
     }
 
     // ---- Classroom Web Preview Proxy ----

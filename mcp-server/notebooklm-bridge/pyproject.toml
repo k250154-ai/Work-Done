@@ -1,0 +1,13 @@
+[project]
+name = "classsync-notebooklm-bridge"
+version = "1.0.0"
+description = "Cloudflare-ready bridge for teng-lin/notebooklm-py"
+requires-python = ">=3.12"
+dependencies = [
+    "notebooklm-py>=0.1.0",
+    "fastapi>=0.115.0,<1.0",
+    "pydantic>=2.7.0,<3.0",
+]
+
+[dependency-groups]
+dev = ["workers-py"]

@@ -1,9 +1,15 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { extractText, getDocumentProxy } from 'unpdf';
-import { unzipSync, strFromU8 } from 'fflate';
 import { classroomCache, mapPool, runWithCacheTrace, summarizeTrace } from './cache.js';
+import { registerNotebookLmMcpTools } from './notebooklm-mcp.js';
 import { detectClientHint, store } from './store.js';
+
+// Lazy-loaded heavy parsers so Cloudflare Worker metadata calls & handshakes start fast
+let unpdfModPromise = null;
+let fflateModPromise = null;
+const loadUnpdf = () => (unpdfModPromise ||= import('unpdf'));
+const loadFflate = () => (fflateModPromise ||= import('fflate'));
+const MAX_EXTRACT_BYTES = 20 * 1024 * 1024;
 
 const CLASSROOM = 'https://classroom.googleapis.com/v1';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -928,7 +934,7 @@ function inferMimeType(meta) {
   return mt === 'image/jpg' ? 'image/jpeg' : mt;
 }
 
-function xlsxText(files) {
+function xlsxText(files, strFromU8) {
   const sharedStrings = [];
   if (files['xl/sharedStrings.xml']) {
     const ssXml = strFromU8(files['xl/sharedStrings.xml']);
@@ -971,10 +977,11 @@ function xlsxText(files) {
     .join('\n\n');
 }
 
-function officeText(buf, mt) {
+async function officeText(buf, mt) {
+  const { unzipSync, strFromU8 } = await loadFflate();
   const files = unzipSync(buf);
   if (mt.includes('spreadsheetml')) {
-    return xlsxText(files);
+    return xlsxText(files, strFromU8);
   }
   const names = mt.includes('wordprocessingml')
     ? ['word/document.xml'].filter((n) => files[n])
@@ -1068,6 +1075,10 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
         );
       }
       if (mt === 'application/pdf') {
+        if (Number(meta.size) > MAX_EXTRACT_BYTES) {
+          throw new Error(`PDF too large (${meta.size} bytes, limit 20MB). Link: ${meta.webViewLink}`);
+        }
+        const { extractText, getDocumentProxy } = await loadUnpdf();
         const pdf = await getDocumentProxy(new Uint8Array(await (await media()).arrayBuffer()));
         const { text: t } = await extractText(pdf, { mergePages: true });
         return formatText(`# ${meta.name}\n\n${t || '(no extractable text - probably a scanned PDF)'}`);
@@ -1090,9 +1101,11 @@ export async function readFileData({ fileId, max_chars = 60000, bypassCache = fa
         return formatText(`# ${meta.name}\n\n${await (await media()).text()}`);
       }
       if (OFFICE_ZIP.test(mt)) {
-        return formatText(
-          `# ${meta.name}\n\n${officeText(new Uint8Array(await (await media()).arrayBuffer()), mt)}`
-        );
+        if (Number(meta.size) > MAX_EXTRACT_BYTES) {
+          throw new Error(`Office file too large (${meta.size} bytes, limit 20MB). Link: ${meta.webViewLink}`);
+        }
+        const extracted = await officeText(new Uint8Array(await (await media()).arrayBuffer()), mt);
+        return formatText(`# ${meta.name}\n\n${extracted}`);
       }
       if (OFFICE.test(mt)) {
         throw new Error(
@@ -1132,6 +1145,61 @@ export async function batchReadFilesData({ fileIds, max_chars_each = 20000, bypa
       : { kind: 'error', fileId: uniqueIds[idx], error: String(res.reason?.message || res.reason) }
   );
   return { count: files.length, files };
+}
+
+/**
+ * Fetches Drive metadata and (optionally) raw bytes for Classroom -> NotebookLM transfers.
+ * Google Workspace docs are exported as PDF so NotebookLM preserves layout and citations.
+ */
+export async function getDriveFileMeta(fileId) {
+  const meta = await resolveDriveFileMeta(fileId);
+  return {
+    fileId: meta.id,
+    name: meta.name,
+    mimeType: inferMimeType(meta),
+    rawMimeType: meta.mimeType,
+    size: Number(meta.size) || 0,
+    webViewLink: meta.webViewLink || '',
+  };
+}
+
+export async function getDriveFileRawBytes(fileId) {
+  const meta = await resolveDriveFileMeta(fileId);
+  const enc = encodeURIComponent(meta.id || fileId);
+  const mt = inferMimeType(meta);
+
+  if (Number(meta.size) > MAX_EXTRACT_BYTES) {
+    throw new Error(`File "${meta.name}" exceeds the 20MB transfer limit (${meta.size} bytes).`);
+  }
+
+  let res;
+  let outMime = mt;
+  let filename = meta.name || `${meta.id}.bin`;
+
+  if (mt === 'application/vnd.google-apps.document' || mt === 'application/vnd.google-apps.presentation') {
+    outMime = 'application/pdf';
+    if (!filename.toLowerCase().endsWith('.pdf')) filename = `${filename}.pdf`;
+    res = await g(`${DRIVE}/files/${enc}/export?mimeType=${encodeURIComponent('application/pdf')}`, { raw: true });
+  } else if (mt === 'application/vnd.google-apps.spreadsheet') {
+    outMime = 'text/csv';
+    if (!filename.toLowerCase().endsWith('.csv')) filename = `${filename}.csv`;
+    res = await g(`${DRIVE}/files/${enc}/export?mimeType=${encodeURIComponent('text/csv')}`, { raw: true });
+  } else if (mt === 'application/vnd.google-apps.drawing') {
+    outMime = 'image/png';
+    if (!filename.toLowerCase().endsWith('.png')) filename = `${filename}.png`;
+    res = await g(`${DRIVE}/files/${enc}/export?mimeType=${encodeURIComponent('image/png')}`, { raw: true });
+  } else {
+    res = await g(`${DRIVE}/files/${enc}?alt=media&supportsAllDrives=true`, { raw: true });
+  }
+
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return {
+    fileId: meta.id,
+    filename,
+    mimeType: outMime,
+    webViewLink: meta.webViewLink || '',
+    bytes,
+  };
 }
 
 export async function warmClassroomCache() {
@@ -1198,8 +1266,13 @@ function summarizeArgs(operation, args = {}) {
 }
 
 export function buildServer(context = {}) {
-  const s = new McpServer({ name: 'classroom-drive', version: '1.2.0' });
-  const bot = context.bot || { id: 'stdio', name: 'Local stdio', platform: 'stdio', scopes: ['read_classroom', 'read_files'] };
+  const s = new McpServer({ name: 'classsync-hub', version: '2.0.0' });
+  const bot = context.bot || {
+    id: 'stdio',
+    name: 'Local stdio',
+    platform: 'stdio',
+    scopes: ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm'],
+  };
   const transport = context.transport || 'mcp-stdio';
 
   const resolveClientHint = () => {
@@ -1608,6 +1681,8 @@ export function buildServer(context = {}) {
       };
     }
   );
+
+  registerNotebookLmMcpTools(s, { bot, transport, resolveClientHint });
 
   return s;
 }

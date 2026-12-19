@@ -1,7 +1,7 @@
 {
   "name": "classsync-mcp-server",
-  "version": "1.2.0",
-  "description": "Minimal ClassSync Web Console + High-Performance Google Classroom & Drive MCP Server",
+  "version": "2.1.0",
+  "description": "Vercel & Cloudflare-ready ClassSync Web Hub + Google Classroom, Drive & pure-JS NotebookLM MCP Server",
   "type": "module",
   "bin": {
     "classroom-mcp": "./stdio.js"
@@ -10,6 +10,8 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "start:stdio": "node stdio.js",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
     "test": "node test/smoke.mjs"
   },
   "dependencies": {

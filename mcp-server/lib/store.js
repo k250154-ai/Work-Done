@@ -1,11 +1,25 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { signBotToken, verifyBotToken } from './http.js';
+import {
+  DEFAULT_LEGACY_SCOPES,
+  normalizeScopes,
+  signBotToken,
+  verifyBotToken,
+} from './http.js';
+import {
+  getEnv,
+  getKvNamespace,
+  getNotebookLmServiceBinding,
+  isCloudflareRuntime,
+  waitUntil,
+} from './runtime.js';
 
 const MAX_EVENTS = 1000;
+const KV_STATE_KEY = 'state:v1:main';
+
 const DEFAULT_STATE = () => ({
-  version: 1,
+  version: 2,
   bots: [],
   events: [],
   oauth: {
@@ -15,6 +29,16 @@ const DEFAULT_STATE = () => ({
     email: '',
     connectedAt: null,
     scopes: [],
+  },
+  notebooklm: {
+    mode: 'auto', // auto | js | service-binding | remote | local | none
+    bridgeUrl: '',
+    bridgeSecret: '',
+    authJson: '', // stored strictly server-side, never returned in API responses
+    runtimeLabel: '',
+    lastStatus: 'unconfigured',
+    lastCheckedAt: null,
+    notebookCount: null,
   },
   totals: {
     requests: 0,
@@ -58,11 +82,13 @@ export function detectClientHint(headers = {}, explicitClient = '') {
 }
 
 const PLATFORMS = new Set(['claude', 'chatgpt', 'cursor', 'gemini', 'windsurf', 'custom']);
+const NOTEBOOKLM_MODES = new Set(['auto', 'js', 'service-binding', 'remote', 'local', 'none']);
 
 class TelemetryAndAuthStore {
   constructor() {
     this.state = DEFAULT_STATE();
     this.loaded = false;
+    this.kvLoadedAt = 0;
     this.persistTimer = null;
     this.rateWindows = new Map(); // botId -> number[] timestamps in ms
     this.resolvedFilePath = null;
@@ -70,7 +96,7 @@ class TelemetryAndAuthStore {
 
   _getStoragePath() {
     if (this.resolvedFilePath) return this.resolvedFilePath;
-    const customDir = process.env.CLASSSYNC_DATA_DIR;
+    const customDir = getEnv('CLASSSYNC_DATA_DIR');
     const candidates = customDir
       ? [path.join(customDir, 'state.json')]
       : [
@@ -94,8 +120,27 @@ class TelemetryAndAuthStore {
   }
 
   async ensureLoaded() {
+    const kv = getKvNamespace();
+    if (kv) {
+      // Refresh KV snapshot periodically (every 15s) across Worker isolates
+      if (this.loaded && Date.now() - this.kvLoadedAt < 15_000) return;
+      this.loaded = true;
+      this.kvLoadedAt = Date.now();
+      try {
+        const raw = await kv.get(KV_STATE_KEY, 'text');
+        if (raw && raw.trim()) {
+          this._hydrate(JSON.parse(raw));
+        }
+      } catch {
+        // keep current in-memory state
+      }
+      return;
+    }
+
     if (this.loaded) return;
     this.loaded = true;
+
+    if (isCloudflareRuntime()) return;
 
     try {
       const file = this._getStoragePath();
@@ -114,20 +159,43 @@ class TelemetryAndAuthStore {
     if (!parsed || typeof parsed !== 'object') return;
     const base = DEFAULT_STATE();
     this.state = {
-      version: 1,
-      bots: Array.isArray(parsed.bots) ? parsed.bots : base.bots,
+      version: 2,
+      bots: Array.isArray(parsed.bots)
+        ? parsed.bots.map((b) => ({
+            ...b,
+            scopes: normalizeScopes(b.scopes, DEFAULT_LEGACY_SCOPES),
+          }))
+        : base.bots,
       events: Array.isArray(parsed.events) ? parsed.events.slice(-MAX_EVENTS) : base.events,
       oauth: { ...base.oauth, ...(parsed.oauth || {}) },
+      notebooklm: { ...base.notebooklm, ...(parsed.notebooklm || {}) },
       totals: { ...base.totals, ...(parsed.totals || {}) },
     };
   }
 
-  _schedulePersist() {
+  _schedulePersist(immediate = false) {
+    const kv = getKvNamespace();
+    if (kv) {
+      const payload = JSON.stringify(this.state);
+      this.kvLoadedAt = Date.now();
+      waitUntil(kv.put(KV_STATE_KEY, payload));
+      return;
+    }
+    if (isCloudflareRuntime()) return;
+
+    if (immediate) {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer);
+        this.persistTimer = null;
+      }
+      void this.flushPersist();
+      return;
+    }
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       void this.flushPersist();
-    }, 150);
+    }, 120);
     if (typeof this.persistTimer.unref === 'function') {
       this.persistTimer.unref();
     }
@@ -135,6 +203,17 @@ class TelemetryAndAuthStore {
 
   async flushPersist() {
     const payload = JSON.stringify(this.state);
+    const kv = getKvNamespace();
+    if (kv) {
+      try {
+        await kv.put(KV_STATE_KEY, payload);
+        this.kvLoadedAt = Date.now();
+      } catch {
+        // ignore transient KV failures
+      }
+      return;
+    }
+    if (isCloudflareRuntime()) return;
     try {
       const file = this._getStoragePath();
       const tmp = `${file}.${process.pid}.tmp`;
@@ -149,6 +228,7 @@ class TelemetryAndAuthStore {
     this.state = DEFAULT_STATE();
     this.rateWindows.clear();
     this.loaded = true;
+    this.kvLoadedAt = 0;
     this.resolvedFilePath = null;
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
@@ -163,7 +243,7 @@ class TelemetryAndAuthStore {
       n: bot.name,
       p: bot.platform,
       r: bot.rateLimitPerMin || 0,
-      s: bot.scopes || ['read_classroom', 'read_files'],
+      s: normalizeScopes(bot.scopes, DEFAULT_LEGACY_SCOPES),
       v: bot.keyVersion || 1,
     });
   }
@@ -177,7 +257,7 @@ class TelemetryAndAuthStore {
       keyPreview: bot.keyPreview,
       enabled: bot.enabled,
       rateLimitPerMin: bot.rateLimitPerMin,
-      scopes: bot.scopes,
+      scopes: normalizeScopes(bot.scopes, DEFAULT_LEGACY_SCOPES),
       createdAt: bot.createdAt,
       lastUsedAt: bot.lastUsedAt,
       requestCount: bot.requestCount,
@@ -192,7 +272,12 @@ class TelemetryAndAuthStore {
     return this.state.bots.map((b) => this._sanitizeBot(b));
   }
 
-  async createBot({ name, platform = 'custom', rateLimitPerMin = 60, scopes = ['read_classroom', 'read_files'] }) {
+  async createBot({
+    name,
+    platform = 'custom',
+    rateLimitPerMin = 60,
+    scopes = DEFAULT_LEGACY_SCOPES,
+  }) {
     await this.ensureLoaded();
     const cleanName = String(name || '').trim();
     if (!cleanName) throw new Error('Bot name is required');
@@ -200,7 +285,7 @@ class TelemetryAndAuthStore {
       ? String(platform).toLowerCase()
       : 'custom';
     const cleanRate = Math.max(0, Number.parseInt(rateLimitPerMin, 10) || 0);
-    const cleanScopes = Array.isArray(scopes) && scopes.length ? scopes : ['read_classroom', 'read_files'];
+    const cleanScopes = normalizeScopes(scopes, DEFAULT_LEGACY_SCOPES);
     const id = `bot_${randomBytes(6).toString('hex')}`;
     const bot = {
       id,
@@ -223,7 +308,7 @@ class TelemetryAndAuthStore {
     bot.keyHash = sha256Hex(token);
     bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
     this.state.bots.unshift(bot);
-    this._schedulePersist();
+    this._schedulePersist(true);
     return { bot: this._sanitizeBot(bot), token };
   }
 
@@ -241,10 +326,10 @@ class TelemetryAndAuthStore {
       const parsed = Number.parseInt(patch.rateLimitPerMin, 10);
       if (Number.isFinite(parsed) && parsed >= 0) bot.rateLimitPerMin = parsed;
     }
-    if (Array.isArray(patch.scopes) && patch.scopes.length > 0) {
-      bot.scopes = patch.scopes;
+    if (patch.scopes !== undefined) {
+      bot.scopes = normalizeScopes(patch.scopes, DEFAULT_LEGACY_SCOPES);
     }
-    this._schedulePersist();
+    this._schedulePersist(true);
     return this._sanitizeBot(bot);
   }
 
@@ -256,7 +341,7 @@ class TelemetryAndAuthStore {
     const token = this._generateToken(bot);
     bot.keyHash = sha256Hex(token);
     bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
-    this._schedulePersist();
+    this._schedulePersist(true);
     return { bot: this._sanitizeBot(bot), token };
   }
 
@@ -266,11 +351,32 @@ class TelemetryAndAuthStore {
     if (idx === -1) return false;
     this.state.bots.splice(idx, 1);
     this.rateWindows.delete(id);
-    this._schedulePersist();
+    this._schedulePersist(true);
     return true;
   }
 
   // ---- Auth & Rate Limit ----
+  _checkRateLimit(bot) {
+    if (!bot.rateLimitPerMin || bot.rateLimitPerMin <= 0) return null;
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const prev = (this.rateWindows.get(bot.id) || []).filter((ts) => ts > cutoff);
+    if (prev.length >= bot.rateLimitPerMin) {
+      const retryAfterSec = Math.max(1, Math.ceil((prev[0] + 60_000 - now) / 1000));
+      this.rateWindows.set(bot.id, prev);
+      return {
+        authorized: false,
+        status: 429,
+        error: 'rate_limited',
+        retryAfterSec,
+        bot,
+      };
+    }
+    prev.push(now);
+    this.rateWindows.set(bot.id, prev);
+    return null;
+  }
+
   async verifyToken(secret) {
     await this.ensureLoaded();
     const raw = String(secret || '').trim();
@@ -281,33 +387,18 @@ class TelemetryAndAuthStore {
     const providedDigest = sha256Hex(raw);
     for (const bot of this.state.bots) {
       if (safeEqualHex(providedDigest, bot.keyHash)) {
+        const sanitized = this._sanitizeBot(bot);
         if (!bot.enabled) {
           return {
             authorized: false,
             status: 403,
             error: 'bot_disabled',
-            bot: this._sanitizeBot(bot),
+            bot: sanitized,
           };
         }
-        if (bot.rateLimitPerMin > 0) {
-          const now = Date.now();
-          const cutoff = now - 60_000;
-          const prev = (this.rateWindows.get(bot.id) || []).filter((ts) => ts > cutoff);
-          if (prev.length >= bot.rateLimitPerMin) {
-            const retryAfterSec = Math.max(1, Math.ceil((prev[0] + 60_000 - now) / 1000));
-            this.rateWindows.set(bot.id, prev);
-            return {
-              authorized: false,
-              status: 429,
-              error: 'rate_limited',
-              retryAfterSec,
-              bot: this._sanitizeBot(bot),
-            };
-          }
-          prev.push(now);
-          this.rateWindows.set(bot.id, prev);
-        }
-        return { authorized: true, bot: this._sanitizeBot(bot), isMaster: false };
+        const limited = this._checkRateLimit(sanitized);
+        if (limited) return limited;
+        return { authorized: true, bot: sanitized, isMaster: false };
       }
     }
 
@@ -335,30 +426,14 @@ class TelemetryAndAuthStore {
             platform: String(signedBot.p || 'custom'),
             enabled: true,
             rateLimitPerMin: Math.max(0, Number.parseInt(signedBot.r, 10) || 0),
-            scopes: Array.isArray(signedBot.s) && signedBot.s.length ? signedBot.s : ['read_classroom', 'read_files'],
+            scopes: normalizeScopes(signedBot.s, DEFAULT_LEGACY_SCOPES),
           };
-      if (effectiveBot.rateLimitPerMin > 0) {
-        const now = Date.now();
-        const cutoff = now - 60_000;
-        const prev = (this.rateWindows.get(effectiveBot.id) || []).filter((ts) => ts > cutoff);
-        if (prev.length >= effectiveBot.rateLimitPerMin) {
-          const retryAfterSec = Math.max(1, Math.ceil((prev[0] + 60_000 - now) / 1000));
-          this.rateWindows.set(effectiveBot.id, prev);
-          return {
-            authorized: false,
-            status: 429,
-            error: 'rate_limited',
-            retryAfterSec,
-            bot: effectiveBot,
-          };
-        }
-        prev.push(now);
-        this.rateWindows.set(effectiveBot.id, prev);
-      }
+      const limited = this._checkRateLimit(effectiveBot);
+      if (limited) return limited;
       return { authorized: true, bot: effectiveBot, isMaster: false };
     }
 
-    const master = String(process.env.MCP_SECRET || '');
+    const master = getEnv('MCP_SECRET');
     if (master.length > 0) {
       const providedBuf = Buffer.from(raw);
       const expectedBuf = Buffer.from(master);
@@ -372,7 +447,7 @@ class TelemetryAndAuthStore {
             platform: 'shared',
             enabled: true,
             rateLimitPerMin: 0,
-            scopes: ['read_classroom', 'read_files'],
+            scopes: ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm'],
           },
         };
       }
@@ -442,7 +517,7 @@ class TelemetryAndAuthStore {
   async clearEvents() {
     await this.ensureLoaded();
     this.state.events = [];
-    this._schedulePersist();
+    this._schedulePersist(true);
   }
 
   async getStats({
@@ -492,7 +567,7 @@ class TelemetryAndAuthStore {
     for (const e of inWindow) {
       if (e.statusCode >= 400) errorCount += 1;
       totalEstTokens += e.estTokens || 0;
-      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'STALE' || e.cacheStatus === 'PARTIAL') {
+      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'L2-HIT' || e.cacheStatus === 'STALE' || e.cacheStatus === 'PARTIAL') {
         cacheHits += 1;
         cacheEvaluated += 1;
       } else if (e.cacheStatus === 'MISS') {
@@ -514,7 +589,7 @@ class TelemetryAndAuthStore {
       if (e.statusCode >= 400) bEntry.errors += 1;
       bEntry.totalLatency += e.latencyMs;
       bEntry.estTokens += e.estTokens || 0;
-      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'STALE') bEntry.cacheHits += 1;
+      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'L2-HIT' || e.cacheStatus === 'STALE') bEntry.cacheHits += 1;
       botAgg.set(bKey, bEntry);
 
       const oEntry = opAgg.get(e.operation) || {
@@ -529,11 +604,10 @@ class TelemetryAndAuthStore {
       if (e.statusCode >= 400) oEntry.errors += 1;
       oEntry.totalLatency += e.latencyMs;
       oEntry.estTokens += e.estTokens || 0;
-      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'STALE') oEntry.cacheHits += 1;
+      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'L2-HIT' || e.cacheStatus === 'STALE') oEntry.cacheHits += 1;
       opAgg.set(e.operation, oEntry);
     }
 
-    // Build 12-bucket sparkline over selected window (default 24h -> 2h buckets)
     const spanMs = windowMs || Math.max(3_600_000, now - (inWindow[0]?.timestamp || now - 3_600_000));
     const bucketCount = 12;
     const bucketSize = spanMs / bucketCount;
@@ -547,7 +621,7 @@ class TelemetryAndAuthStore {
     for (const e of inWindow) {
       const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((e.timestamp - startTs) / bucketSize)));
       timeline[idx].requests += 1;
-      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'STALE') timeline[idx].cacheHits += 1;
+      if (e.cacheStatus === 'HIT' || e.cacheStatus === 'L2-HIT' || e.cacheStatus === 'STALE') timeline[idx].cacheHits += 1;
       if (e.statusCode >= 400) timeline[idx].errors += 1;
     }
 
@@ -601,7 +675,7 @@ class TelemetryAndAuthStore {
       connectedAt: refreshToken ? Date.now() : (prev.connectedAt || null),
       scopes: Array.isArray(scopes) ? scopes : (prev.scopes || []),
     };
-    this._schedulePersist();
+    this._schedulePersist(true);
   }
 
   async saveOAuthToken({ refreshToken, email = '', scopes = [] }) {
@@ -614,7 +688,7 @@ class TelemetryAndAuthStore {
       connectedAt: Date.now(),
       scopes: Array.isArray(scopes) ? scopes : [],
     };
-    this._schedulePersist();
+    this._schedulePersist(true);
   }
 
   async clearOAuthToken() {
@@ -626,16 +700,16 @@ class TelemetryAndAuthStore {
       connectedAt: null,
       scopes: [],
     };
-    this._schedulePersist();
+    this._schedulePersist(true);
   }
 
   async getEffectiveGoogleConfig() {
     await this.ensureLoaded();
     const o = this.state.oauth || {};
     return {
-      clientId: o.clientId || process.env.GOOGLE_CLIENT_ID || '',
-      clientSecret: o.clientSecret || process.env.GOOGLE_CLIENT_SECRET || '',
-      refreshToken: o.refreshToken || process.env.GOOGLE_REFRESH_TOKEN || '',
+      clientId: o.clientId || getEnv('GOOGLE_CLIENT_ID'),
+      clientSecret: o.clientSecret || getEnv('GOOGLE_CLIENT_SECRET'),
+      refreshToken: o.refreshToken || getEnv('GOOGLE_REFRESH_TOKEN'),
     };
   }
 
@@ -693,12 +767,15 @@ class TelemetryAndAuthStore {
   async getOAuthStatus() {
     await this.ensureLoaded();
     const o = this.state.oauth || {};
-    const effectiveId = o.clientId || process.env.GOOGLE_CLIENT_ID || '';
-    const effectiveSecret = o.clientSecret || process.env.GOOGLE_CLIENT_SECRET || '';
+    const envId = getEnv('GOOGLE_CLIENT_ID');
+    const envSecret = getEnv('GOOGLE_CLIENT_SECRET');
+    const envRefresh = getEnv('GOOGLE_REFRESH_TOKEN');
+    const effectiveId = o.clientId || envId;
+    const effectiveSecret = o.clientSecret || envSecret;
     const hasClientId = Boolean(effectiveId);
     const hasClientSecret = Boolean(effectiveSecret);
     const webConnected = Boolean(o.refreshToken);
-    const envConnected = Boolean(process.env.GOOGLE_REFRESH_TOKEN);
+    const envConnected = Boolean(envRefresh);
     const hasRefresh = webConnected || envConnected;
 
     return {
@@ -710,7 +787,159 @@ class TelemetryAndAuthStore {
       email: o.email || '',
       connectedAt: o.connectedAt || null,
       scopes: o.scopes || [],
-      envSynced: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REFRESH_TOKEN),
+      envSynced: Boolean(envId && envSecret && envRefresh),
+    };
+  }
+
+  // ---- NotebookLM (teng-lin/notebooklm-py) Config ----
+  async saveNotebookLmConfig({ mode, bridgeUrl, bridgeSecret, authJson } = {}) {
+    await this.ensureLoaded();
+    const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
+    const nextMode = mode && NOTEBOOKLM_MODES.has(String(mode)) ? String(mode) : (prev.mode || 'auto');
+    let nextUrl = prev.bridgeUrl || '';
+    if (bridgeUrl !== undefined) {
+      const trimmed = String(bridgeUrl || '').trim().replace(/\/+$/, '');
+      if (trimmed) {
+        const parsed = new URL(trimmed);
+        const isLoopback =
+          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+        if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+          throw new Error('Bridge URL must use https:// (or http://localhost for local dev).');
+        }
+        nextUrl = trimmed;
+      } else {
+        nextUrl = '';
+      }
+    }
+    let nextAuthJson = prev.authJson || '';
+    if (authJson !== undefined) {
+      const raw = String(authJson || '').trim();
+      if (raw) {
+        // Validate it is valid JSON before storing
+        JSON.parse(raw);
+        nextAuthJson = raw;
+      } else {
+        nextAuthJson = '';
+      }
+    }
+    this.state.notebooklm = {
+      ...prev,
+      mode: nextMode,
+      bridgeUrl: nextUrl,
+      bridgeSecret: bridgeSecret !== undefined ? String(bridgeSecret || '').trim() : (prev.bridgeSecret || ''),
+      authJson: nextAuthJson,
+    };
+    this._schedulePersist(true);
+  }
+
+  async updateNotebookLmHealth({ status, runtimeLabel, notebookCount } = {}) {
+    await this.ensureLoaded();
+    const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
+    this.state.notebooklm = {
+      ...prev,
+      lastStatus: status || prev.lastStatus || 'unconfigured',
+      runtimeLabel: runtimeLabel !== undefined ? String(runtimeLabel || '') : prev.runtimeLabel,
+      notebookCount: typeof notebookCount === 'number' ? notebookCount : prev.notebookCount,
+      lastCheckedAt: Date.now(),
+    };
+    this._schedulePersist();
+  }
+
+  async clearNotebookLmConfig() {
+    await this.ensureLoaded();
+    this.state.notebooklm = DEFAULT_STATE().notebooklm;
+    this._schedulePersist(true);
+  }
+
+  async getEffectiveNotebookLmConfig() {
+    await this.ensureLoaded();
+    const n = this.state.notebooklm || {};
+    const hasBinding = Boolean(getNotebookLmServiceBinding());
+    const envUrl = getEnv('NOTEBOOKLM_BRIDGE_URL').replace(/\/+$/, '');
+    const envSecret = getEnv('NOTEBOOKLM_BRIDGE_SECRET');
+    const envAuth = getEnv('NOTEBOOKLM_AUTH_JSON');
+    const envMode = getEnv('NOTEBOOKLM_MODE');
+
+    const requestedMode = NOTEBOOKLM_MODES.has(n.mode) && n.mode !== 'auto'
+      ? n.mode
+      : NOTEBOOKLM_MODES.has(envMode) && envMode !== 'auto'
+        ? envMode
+        : 'auto';
+
+    const bridgeUrl = n.bridgeUrl || envUrl;
+    const bridgeSecret = n.bridgeSecret || envSecret;
+    const authJson = n.authJson || envAuth;
+
+    let resolvedTransport = 'none';
+    if (requestedMode === 'none') {
+      resolvedTransport = 'none';
+    } else if (requestedMode === 'js' && authJson) {
+      resolvedTransport = 'js';
+    } else if (requestedMode === 'service-binding' && hasBinding) {
+      resolvedTransport = 'service-binding';
+    } else if (requestedMode === 'remote' && bridgeUrl) {
+      resolvedTransport = 'remote';
+    } else if (requestedMode === 'local' && !isCloudflareRuntime()) {
+      resolvedTransport = 'local';
+    } else if (requestedMode === 'auto') {
+      if (authJson) resolvedTransport = 'js';
+      else if (hasBinding) resolvedTransport = 'service-binding';
+      else if (bridgeUrl) resolvedTransport = 'remote';
+    }
+
+    return {
+      requestedMode,
+      transport: resolvedTransport,
+      bridgeUrl,
+      bridgeSecret,
+      authJson,
+      hasServiceBinding: hasBinding,
+      hasBridgeSecret: Boolean(bridgeSecret),
+      hasAuthJson: Boolean(authJson),
+      lastStatus: n.lastStatus || 'unconfigured',
+      runtimeLabel: n.runtimeLabel || '',
+      notebookCount: n.notebookCount ?? null,
+      lastCheckedAt: n.lastCheckedAt || null,
+    };
+  }
+
+  async getNotebookLmStatus() {
+    const cfg = await this.getEffectiveNotebookLmConfig();
+    const configured = cfg.transport !== 'none';
+    let bridgeHost = '';
+    if (cfg.bridgeUrl) {
+      try {
+        bridgeHost = new URL(cfg.bridgeUrl).origin;
+      } catch {
+        bridgeHost = '';
+      }
+    }
+    const defaultRuntime =
+      cfg.transport === 'js'
+        ? 'notebooklm-js'
+        : cfg.transport === 'service-binding'
+          ? 'cloudflare-binding'
+          : cfg.transport;
+    return {
+      configured,
+      connected:
+        configured &&
+        (cfg.lastStatus === 'connected' ||
+          cfg.transport === 'js' ||
+          cfg.transport === 'service-binding' ||
+          cfg.transport === 'remote'),
+      mode: cfg.requestedMode,
+      transport: cfg.transport,
+      bridgeOrigin: bridgeHost,
+      hasServiceBinding: cfg.hasServiceBinding,
+      hasBridgeSecret: cfg.hasBridgeSecret,
+      hasAuthJson: cfg.hasAuthJson,
+      status: configured ? (cfg.lastStatus === 'unconfigured' ? 'configured' : cfg.lastStatus) : 'unconfigured',
+      runtimeLabel: cfg.runtimeLabel || defaultRuntime,
+      notebookCount: cfg.notebookCount,
+      lastCheckedAt: cfg.lastCheckedAt,
+      envSynced: Boolean(getEnv('NOTEBOOKLM_AUTH_JSON') || getEnv('NOTEBOOKLM_BRIDGE_URL') || cfg.hasServiceBinding),
+      cloudflareRuntime: isCloudflareRuntime(),
     };
   }
 }

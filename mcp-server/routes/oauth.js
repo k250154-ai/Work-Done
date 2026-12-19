@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
+  ALL_SCOPES,
+  DEFAULT_LEGACY_SCOPES,
   applyCors,
   createAdminCookieHeader,
   inferOrigin,
   isAdminAuthorized,
+  normalizeScopes,
   sealOAuthData,
   sendJson,
   signOAuthToken,
@@ -42,7 +45,11 @@ async function readFlexibleBody(req) {
   if (!raw) return {};
   const ct = String(req.headers['content-type'] || '').toLowerCase();
   if (ct.includes('application/x-www-form-urlencoded') || (!raw.startsWith('{') && raw.includes('='))) {
-    return Object.fromEntries(new URLSearchParams(raw));
+    const sp = new URLSearchParams(raw);
+    const obj = Object.fromEntries(sp.entries());
+    const multiScopes = sp.getAll('scopes');
+    if (multiScopes.length > 0) obj.scopes = multiScopes;
+    return obj;
   }
   try {
     return JSON.parse(raw);
@@ -53,9 +60,23 @@ async function readFlexibleBody(req) {
 
 function renderAuthorizeHtml({ queryParams, alreadySignedIn, errorMessage = '' }) {
   const clientLabel = queryParams.client_id || 'AI Assistant (MCP)';
-  const scopeLabel = queryParams.scope || 'read_classroom read_files';
-  const hiddenInputs = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge', 'code_challenge_method']
+  const requested = queryParams.scope
+    ? normalizeScopes(queryParams.scope, DEFAULT_LEGACY_SCOPES)
+    : ['read_classroom', 'read_files', 'read_notebooklm'];
+  const scopeMeta = [
+    { key: 'read_classroom', label: 'Read Classroom courses, deadlines & grades' },
+    { key: 'read_files', label: 'Extract Google Drive attachments' },
+    { key: 'read_notebooklm', label: 'Read & ask NotebookLM notebooks' },
+    { key: 'write_notebooklm', label: 'Create notebooks, import files & Audio Overviews' },
+  ];
+  const hiddenInputs = ['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method']
     .map((k) => `<input type="hidden" name="${k}" value="${escapeHtml(queryParams[k] || '')}" />`)
+    .join('\n');
+  const scopeCheckboxes = scopeMeta
+    .map((s) => {
+      const checked = requested.includes(s.key) ? 'checked' : '';
+      return `<label class="scope-row"><input type="checkbox" name="scopes" value="${s.key}" ${checked} /><span><strong>${escapeHtml(s.key)}</strong><small>${escapeHtml(s.label)}</small></span></label>`;
+    })
     .join('\n');
 
   return `<!doctype html>
@@ -63,7 +84,7 @@ function renderAuthorizeHtml({ queryParams, alreadySignedIn, errorMessage = '' }
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Authorize ClassSync MCP</title>
+  <title>Authorize ClassSync Hub</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -73,8 +94,8 @@ function renderAuthorizeHtml({ queryParams, alreadySignedIn, errorMessage = '' }
       font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     .card {
-      width: 100%; max-width: 420px; background: #131915; border: 1px solid #263129;
-      border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 16px;
+      width: 100%; max-width: 440px; background: #131915; border: 1px solid #263129;
+      border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 14px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
     .dot { width: 12px; height: 12px; border-radius: 4px; background: #99D98C; box-shadow: 0 0 12px rgba(153,217,140,.45); }
@@ -82,10 +103,17 @@ function renderAuthorizeHtml({ queryParams, alreadySignedIn, errorMessage = '' }
     p { margin: 0; color: #9BB0A1; font-size: 13px; line-height: 1.45; }
     .meta {
       background: #0F1411; border: 1px solid #263129; border-radius: 10px; padding: 12px;
-      font-size: 12px; color: #9BB0A1; display: flex; flex-direction: column; gap: 4px;
+      font-size: 12px; color: #9BB0A1; display: flex; flex-direction: column; gap: 8px;
     }
+    .scope-row {
+      display: flex; flex-direction: row; align-items: flex-start; gap: 9px;
+      cursor: pointer; color: #EFF5F0; font-size: 12px;
+    }
+    .scope-row input { margin-top: 2px; accent-color: #99D98C; }
+    .scope-row span { display: flex; flex-direction: column; gap: 1px; }
+    .scope-row small { color: #9BB0A1; font-size: 11px; }
     code { color: #99D98C; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9BB0A1; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9BB0A1; }
     input[type="text"], input[type="password"] {
       width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #263129;
       background: #0B0F0C; color: #EFF5F0; font-size: 14px; outline: none;
@@ -105,21 +133,22 @@ function renderAuthorizeHtml({ queryParams, alreadySignedIn, errorMessage = '' }
       <span class="dot"></span>
       <div>
         <h1>Authorize ClassSync</h1>
-        <p>Connect your Google Classroom MCP tools</p>
+        <p>Connect Google Classroom &amp; NotebookLM MCP tools</p>
       </div>
     </div>
     <div class="meta">
       <div>Client: <code>${escapeHtml(clientLabel)}</code></div>
-      <div>Access: <code>${escapeHtml(scopeLabel)}</code> (Read-only)</div>
+      <div style="margin-top:2px;font-weight:600;color:#EFF5F0;">Select permissions to grant:</div>
+      ${scopeCheckboxes}
     </div>
     ${errorMessage ? `<div class="err">${escapeHtml(errorMessage)}</div>` : ''}
     ${hiddenInputs}
     ${
       alreadySignedIn
-        ? `<p>Signed in to ClassSync Console. Click below to grant read-only Classroom access.</p>
+        ? `<p>Signed in to ClassSync Console. Click below to approve the selected scopes.</p>
            <button class="btn" type="submit">Approve &amp; Connect</button>`
-        : `<label>Username <input type="text" name="username" autocomplete="username" placeholder="aliabbas" required /></label>
-           <label>Password <input type="password" name="password" autocomplete="current-password" placeholder="Password" required /></label>
+        : `<label class="field">Username <input type="text" name="username" autocomplete="username" placeholder="aliabbas" required /></label>
+           <label class="field">Password <input type="password" name="password" autocomplete="current-password" placeholder="Password" required /></label>
            <button class="btn" type="submit">Sign In &amp; Authorize</button>`
     }
   </form>
@@ -142,7 +171,7 @@ export default async function handler(req, res) {
     return sendJson(res, 200, {
       resource: `${origin}/mcp`,
       authorization_servers: [origin],
-      scopes_supported: ['read_classroom', 'read_files'],
+      scopes_supported: ALL_SCOPES,
       bearer_methods_supported: ['header'],
     });
   }
@@ -159,7 +188,7 @@ export default async function handler(req, res) {
       authorization_endpoint: `${origin}/oauth/authorize`,
       token_endpoint: `${origin}/oauth/token`,
       registration_endpoint: `${origin}/oauth/register`,
-      scopes_supported: ['read_classroom', 'read_files'],
+      scopes_supported: ALL_SCOPES,
       response_types_supported: ['code'],
       response_modes_supported: ['query'],
       grant_types_supported: ['authorization_code', 'refresh_token'],
@@ -205,11 +234,14 @@ export default async function handler(req, res) {
 
     if (req.method === 'POST') {
       const body = await readFlexibleBody(req);
+      const requestedScopes = body.scopes !== undefined
+        ? normalizeScopes(body.scopes, DEFAULT_LEGACY_SCOPES)
+        : normalizeScopes(body.scope || url.searchParams.get('scope') || 'read_classroom read_files', DEFAULT_LEGACY_SCOPES);
       const q = {
         client_id: body.client_id || url.searchParams.get('client_id') || 'MCP Client',
         redirect_uri: body.redirect_uri || url.searchParams.get('redirect_uri') || '',
         response_type: body.response_type || url.searchParams.get('response_type') || 'code',
-        scope: body.scope || url.searchParams.get('scope') || 'read_classroom read_files',
+        scope: requestedScopes.join(' '),
         state: body.state || url.searchParams.get('state') || '',
         code_challenge: body.code_challenge || url.searchParams.get('code_challenge') || '',
         code_challenge_method: body.code_challenge_method || url.searchParams.get('code_challenge_method') || 'S256',

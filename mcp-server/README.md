@@ -1,62 +1,101 @@
-# ClassSync MCP Web Hub & Telemetry Console
+# ClassSync Hub — Google Classroom & NotebookLM (Vercel & Cloudflare Ready)
 
-Minimal, high-performance web console and universal **MCP + OpenAPI** server for **Google Classroom** and **Google Drive**. Connect multiple chatbots (**Claude**, **ChatGPT**, **Cursor**, **Windsurf**, **Gemini CLI**) with dedicated per-bot keys, usage tracking, and fast in-memory caching.
+Single-deployment web console and universal **MCP + OpenAPI 3.1** hub connecting **ChatGPT**, **Claude**, **Cursor**, **Windsurf**, and **Gemini CLI** to both **Google Classroom / Drive** and **Google NotebookLM**.
+
+Runs **100% in pure JavaScript** (`lib/notebooklm-js.js`) with **no Python runtime, no Docker container, and no separate bridge server** — deploy once on **Vercel**, **Cloudflare Workers**, or **Node.js**.
+
+## Architecture
+
+```text
+ChatGPT / Claude / Cursor / Browser
+            │
+            ▼
+  Single JS Hub (`vercel.json` -> `api/index.js`, `worker.js`, or `server.js`)
+  ├── Built-in Pure JS NotebookLM Client (`lib/notebooklm-js.js`)
+  │   ├── HTML token scraper (`SNlM0e` CSRF, `FdrFJe` sid, `cfb2h` bl)
+  │   ├── BatchExecute RPCs + Streamed Chat (`GenerateFreeFormStreamed`)
+  │   ├── Scotty Resumable File Uploads (`/upload/_/`)
+  │   └── Zero-Copy Streaming Audio Downloads (`.m4a`)
+  ├── Google Classroom & Drive API (lazy PDF/DOCX/PPTX/XLSX parsers)
+  ├── L1 LRU SWR Cache (24 MB) + optional L2 Cloudflare KV (`CLASSSYNC_KV`)
+  └── OAuth 2.1 Server (PKCE + per-scope consent checkboxes)
+```
+
+*(Optional: `notebooklm-bridge/` is still included if you prefer pointing `NOTEBOOKLM_BRIDGE_URL` or `NOTEBOOKLM_BRIDGE` to an external Python `teng-lin/notebooklm-py` deployment.)*
 
 ## Features
 
-- **Minimal Web Console (`/`)**:
-  - **Connectors**: Create, pause, rotate, and revoke dedicated API keys per chatbot with one-click setup snippets.
-  - **Usage & Cache Analytics**: Track per-bot requests, cache hit rate, Avg/P95 latency, estimated tokens served, and inspect live filterable request logs.
-  - **In-Browser Google OAuth**: Connect Google Classroom & Drive directly via `/auth/google` (or use `GOOGLE_REFRESH_TOKEN` env var).
-  - **Classroom Snapshot**: Lightweight browser preview for courses, pending/missing deadlines, search, and Drive file text extraction.
-- **High-Performance Engine**:
-  - Tiered **TTL + Stale-While-Revalidate (SWR)** memory cache (40 MB LRU budget).
-  - **Singleflight request coalescing** prevents duplicate upstream Google API calls.
-  - **Bounded concurrency pool** (`4x`) for multi-course `todo` and `search` scans.
-  - **Gzip compression** and optional **`compact=true`** mode to minimize AI token usage.
-- **Three Agent Integration Modes + OpenAI Skills Bundle**:
-  1. **Remote Streamable HTTP MCP** (`/mcp` or `/mcp/<BOT_OR_MCP_SECRET>`)
-  2. **Local `stdio` MCP** (`node stdio.js`)
-  3. **OpenAPI 3.1 REST Plugin** (`/openapi.json` & `/.well-known/ai-plugin.json`)
-  4. **OpenAI Codex Plugin + Skills** (`openai-plugin/` with `.codex-plugin/plugin.json`, `.mcp.json`, and `skills/*/SKILL.md`)
+- **19 MCP Tools** (9 Classroom/Drive read tools + 10 NotebookLM read/write tools)
+- **4 Toggleable Per-Bot Scopes**:
+  - `read_classroom` — Courses, assignments, deadlines, announcements, and grades
+  - `read_files` — Drive attachment extraction (Docs, Sheets, Slides, Drawings, shortcuts, PDF, DOCX, PPTX, XLSX, code, images)
+  - `read_notebooklm` — List/inspect notebooks, search & read source fulltext, ask grounded Q&A, check Audio Overview status & download `.m4a`
+  - `write_notebooklm` — Create notebooks, add URL/text sources, import Classroom files into notebooks (requires `read_files` too), and start async Audio Overviews
+- **Smart Classroom → NotebookLM Transfer**: Tries direct Drive import first; automatically streams bytes over Classroom OAuth if your Classroom account (e.g., university) differs from your NotebookLM account (personal Gmail).
+- **Zero-Copy Audio Streaming**: Both `server.js` (Vercel/Node) and `worker.js` (Cloudflare) stream Audio Overview `.m4a` files directly without buffering.
+- **Minimal Web Console (`/`)**: Tabs for **Connectors**, **Usage & Cache**, **Classroom** (with one-click `→ Notebook` import), and **Notebooks** (sources, Q&A with citations, and Audio Overview player).
 
-## Supported MCP Tools (9 Read-Only Tools)
+## Get Your NotebookLM Session JSON (Once)
 
-- `list_courses` — List courses grouped by normalized semester labels (`Spring 2026`, etc.)
-- `get_course_content` — Fetch topics, coursework (with submission/grade), materials, and announcements by `courseId` or fuzzy `course_query`
-- `get_todo_and_deadlines` — Categorize `pending`, `assigned`, `missing`, or `done` work across all courses or one class
-- `search_classroom` — Search coursework, materials, and announcements by keyword, `courseId` / `course_query`, `kind`, and `only_with_files`
-- `list_course_files` — List all attached Drive files, PDFs, slides, images, code files, and links in a class
-- `read_file` — Read Docs, Slides, Sheets, Drawings, Drive shortcuts, PDFs, `.docx`, `.pptx`, `.xlsx`, code/text files, and images (`png`/`jpeg`/`webp`/`gif`/`svg`)
-- `batch_read_files` — Read up to 5 Drive files (text + native images) in parallel
-- `get_recent_announcements` — Aggregate newest-first announcements across courses or one class
-- `get_grades_summary` — Summarize returned/graded work, earned points, and percentages per course
+Either export Playwright `storage_state.json` using `notebooklm login`:
+```bash
+pip install "notebooklm-py[browser]"
+playwright install chromium
+notebooklm login
+cat ~/.notebooklm/storage_state.json
+```
+Or paste a `Cookie:` header string containing `SID` / `__Secure-1PSID` from `notebooklm.google.com`.
 
-## Quick Start (Local / Node Server)
+## Deploy to Vercel (Zero Python)
+
+1. Import this repo on Vercel with **Root Directory** set to `mcp-server`.
+2. Add Environment Variables:
+   - `MCP_SECRET` — strong random secret for admin/master access
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (or connect via `/auth/google` in the UI)
+   - `NOTEBOOKLM_AUTH_JSON` — contents of `storage_state.json`
+3. Deploy — `vercel.json` routes every path (`/`, `/mcp`, `/openapi.json`, `/oauth/*`, `/auth/*`, `/api/*`, streaming audio) through `api/index.js`.
+4. Add `https://<your-app>.vercel.app/auth/google/callback` to your Google Cloud Web OAuth client's **Authorized redirect URIs**.
+
+## Deploy to Cloudflare Workers (Zero Python)
 
 ```bash
 cd mcp-server
 npm install
-cp .env.example .env   # Fill the 4 keys: MCP_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
-npm start
+
+# Optional KV namespace for cross-isolate L2 cache + bot/config state
+npx wrangler kv namespace create CLASSSYNC_KV
+# Paste the returned id into wrangler.jsonc -> kv_namespaces[0].id
+
+# Set secrets
+npx wrangler secret put MCP_SECRET
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GOOGLE_REFRESH_TOKEN
+npx wrangler secret put NOTEBOOKLM_AUTH_JSON
+
+# Deploy Worker + Static Web Console to Cloudflare Edge
+npm run cf:deploy
 ```
-Open `http://localhost:3000` in your browser to sign in and open the ClassSync MCP Console.
 
-## Deploy (Vercel or Node Container)
+## Caveat on Undocumented RPCs
 
-1. Deploy `mcp-server/` (on Vercel, set **Root Directory = `mcp-server`**).
-2. Configure just these 4 environment variables in Vercel (you can also copy them in one click inside the console after connecting Google):
-   - `MCP_SECRET` (single token for your chatbots / MCP clients)
-   - `GOOGLE_CLIENT_ID`
-   - `GOOGLE_CLIENT_SECRET`
-   - `GOOGLE_REFRESH_TOKEN`
-3. On your Google Cloud Web OAuth client, add `https://<your-domain>/auth/google/callback` (and `http://localhost:3000/auth/google/callback` for local use) to **Authorized redirect URIs**.
+Google NotebookLM has no public REST API yet — `lib/notebooklm-js.js` speaks the same internal `batchexecute` RPC IDs as `teng-lin/notebooklm-py`. If Google rotates cookies or RPC IDs, refresh `NOTEBOOKLM_AUTH_JSON` (or update the `RPC_IDS` table at the top of `lib/notebooklm-js.js`).
 
-## Local Verification
+## Local Development & Verification
 
 ```bash
 cd mcp-server
 npm install
-npm test
+npm test          # Offline suite (Classroom, NotebookLM JS engine, Bridge, Scopes, KV, Worker, OAuth, stdio)
+npm start         # Local Node.js server at http://localhost:3000
+npm run cf:dev    # Local Cloudflare Workers runtime via Wrangler
 ```
-`npm test` runs an offline end-to-end test suite against stubbed Google APIs covering the web console, multi-bot auth, rate limiting, caching & request coalescing, telemetry stats, Streamable HTTP MCP, local `stdio`, OpenAPI discovery, and REST endpoints.
+
+## Supported MCP Tools (19)
+
+### Classroom & Drive (9)
+- `list_courses`, `get_course_content`, `get_todo_and_deadlines`, `search_classroom`, `list_course_files`, `read_file`, `batch_read_files`, `get_recent_announcements`, `get_grades_summary`
+
+### NotebookLM (10)
+- Read (`read_notebooklm`): `list_notebooks`, `get_notebook`, `search_notebook_sources`, `read_notebook_source`, `ask_notebook`, `get_notebook_artifacts`
+- Write (`write_notebooklm`): `create_notebook`, `add_notebook_source`, `add_classroom_file_to_notebook` (also requires `read_files`), `generate_audio_overview`

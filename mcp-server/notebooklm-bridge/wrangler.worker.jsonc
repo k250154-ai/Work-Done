@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "classsync-notebooklm-bridge",
+  "main": "worker_entry.py",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["python_workers"],
+  "observability": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "classsync-mcp-hub",
+  "main": "worker.js",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "placement": {
+    "mode": "smart"
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "CLASSSYNC_KV",
+      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "services": [
+    {
+      "binding": "NOTEBOOKLM_BRIDGE",
+      "service": "classsync-notebooklm-bridge"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

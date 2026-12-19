@@ -1,6 +1,26 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { getEnv, isCloudflareRuntime } from './runtime.js';
 import { detectClientHint, store } from './store.js';
+
+export const ALL_SCOPES = ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm'];
+export const DEFAULT_LEGACY_SCOPES = ['read_classroom', 'read_files'];
+
+export function normalizeScopes(input, fallback = DEFAULT_LEGACY_SCOPES) {
+  let list = [];
+  if (Array.isArray(input)) {
+    list = input;
+  } else if (typeof input === 'string') {
+    list = input.split(/[\s,]+/);
+  }
+  const clean = [...new Set(list.map((s) => String(s || '').trim()).filter((s) => ALL_SCOPES.includes(s)))];
+  return clean.length > 0 ? clean : [...fallback];
+}
+
+export function hasScope(bot, scope) {
+  if (!bot || !Array.isArray(bot.scopes)) return false;
+  return bot.scopes.includes(scope);
+}
 
 const ADMIN_COOKIE_NAME = 'cs_admin_session';
 const OAUTH_COOKIE_NAME = 'cs_oauth_session';
@@ -55,7 +75,7 @@ export async function authenticateBot(req) {
         platform: 'chatgpt',
         enabled: true,
         rateLimitPerMin: 0,
-        scopes: String(oauthPayload.scope || 'read_classroom read_files').split(/\s+/).filter(Boolean),
+        scopes: normalizeScopes(oauthPayload.scope, DEFAULT_LEGACY_SCOPES),
       },
     };
   }
@@ -86,7 +106,8 @@ export function sendJsonCompressed(req, res, status, data, extraHeaders = {}) {
   for (const [k, v] of Object.entries(extraHeaders)) {
     if (v !== undefined && v !== null) res.setHeader(k, String(v));
   }
-  if (accept.includes('gzip') && jsonText.length > 1024) {
+  // Cloudflare edge automatically applies Brotli/Gzip to Worker responses
+  if (!isCloudflareRuntime() && accept.includes('gzip') && jsonText.length > 1024) {
     const gz = gzipSync(jsonText);
     res.setHeader('content-encoding', 'gzip');
     res.end(gz);
@@ -122,18 +143,18 @@ export async function readJsonBody(req) {
 }
 
 // ---- Admin Console Session & Encrypted OAuth Cookie Helpers ----
-function safeEqualString(a, b) {
+export function safeEqualString(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
   const bufB = Buffer.from(String(b || ''), 'utf8');
   return bufA.length > 0 && bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
 export function getAdminUsername() {
-  return String(process.env.ADMIN_USERNAME || 'aliabbas').trim().toLowerCase();
+  return getEnv('ADMIN_USERNAME', 'aliabbas').trim().toLowerCase();
 }
 
 export function getAdminSecret() {
-  return String(process.env.ADMIN_PASSWORD || process.env.MCP_SECRET || DEFAULT_ADMIN_PASSWORD_HASH);
+  return getEnv('ADMIN_PASSWORD') || getEnv('MCP_SECRET') || DEFAULT_ADMIN_PASSWORD_HASH;
 }
 
 function getEncryptionKey() {
@@ -171,13 +192,11 @@ export function verifyAdminCredentials(username, password) {
   const rawPass = String(password || '');
   if (!rawPass) return false;
 
-  const envAdminPass = String(process.env.ADMIN_PASSWORD || '');
-  const envMcpSecret = String(process.env.MCP_SECRET || '');
+  const envAdminPass = getEnv('ADMIN_PASSWORD');
+  const envMcpSecret = getEnv('MCP_SECRET');
 
-  // If caller passed a username, it must match expectedUser
   if (cleanUser && cleanUser !== expectedUser) return false;
 
-  // Check default hashed credentials when ADMIN_PASSWORD isn't explicitly overridden
   if (!envAdminPass) {
     const digest = createHash('sha256').update(rawPass).digest('hex');
     if (
@@ -188,15 +207,32 @@ export function verifyAdminCredentials(username, password) {
     }
   }
 
-  // Also allow configured ADMIN_PASSWORD / MCP_SECRET
   if (envAdminPass && safeEqualString(rawPass, envAdminPass)) return true;
   if (envMcpSecret && safeEqualString(rawPass, envMcpSecret)) return true;
 
   return false;
 }
 
+export function isSameOriginMutationAllowed(req) {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  // Scripted header-authenticated requests aren't vulnerable to browser CSRF
+  if (req.headers?.['x-admin-key'] || req.headers?.authorization || req.headers?.['x-requested-with']) {
+    return true;
+  }
+  const reqOrigin = req.headers?.origin;
+  if (!reqOrigin) return true;
+  try {
+    const parsedOrigin = new URL(reqOrigin);
+    const expectedHost = String(req.headers?.['x-forwarded-host'] || req.headers?.host || '').split(',')[0].trim();
+    if (!expectedHost) return true;
+    return parsedOrigin.host === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 export function isAdminAuthorized(req) {
-  // Allow Bearer or X-Admin-Key header for scripted admin calls
   const headerKey =
     req.headers?.['x-admin-key'] ||
     (typeof req.headers?.authorization === 'string' && /^bearer\s+/i.test(req.headers.authorization)

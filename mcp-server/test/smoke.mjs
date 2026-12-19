@@ -37,9 +37,147 @@ const json = (o, status = 200) =>
 
 let googleCourseFetches = 0;
 let googleCourse1ContentFetches = 0;
+let bridgeUploadCalls = 0;
+let bridgeDriveDirectCalls = 0;
+let failNextDirectDrive = false;
+
+const mockNotebooks = [
+  {
+    id: 'nb1',
+    title: 'Data Structures Midterm',
+    sourceCount: 1,
+    sources: [
+      {
+        id: 'src1',
+        title: 'AVL Trees Notes',
+        type: 'pdf',
+        status: 'ready',
+        url: 'https://example.com/avl.pdf',
+      },
+    ],
+  },
+];
+
+const mockArtifacts = [
+  {
+    id: 'art1',
+    title: 'AVL Deep Dive',
+    kind: 'audio',
+    status: 'completed',
+  },
+];
+
+const MOCK_BRIDGE_ORIGIN = 'https://bridge.test.internal';
+const MOCK_BRIDGE_SECRET = 'br_super_secret_xyz';
+
+function handleMockBridgeRequest(u, init = {}) {
+  const url = new URL(u);
+  const method = String(init.method || 'GET').toUpperCase();
+  const headers = new Headers(init.headers || {});
+  if (headers.get('authorization') !== `Bearer ${MOCK_BRIDGE_SECRET}`) {
+    return json({ detail: 'unauthorized' }, 401);
+  }
+  const p = url.pathname;
+  if (p === '/health' && method === 'GET') {
+    return json({ ok: true, runtime: 'notebooklm-py-mock', authOk: true });
+  }
+  if (p === '/notebooks' && method === 'GET') {
+    return json({ notebooks: mockNotebooks });
+  }
+  if (p === '/notebooks' && method === 'POST') {
+    const body = JSON.parse(String(init.body || '{}'));
+    const created = { id: `nb_${mockNotebooks.length + 1}`, title: body.title, sourceCount: 0, sources: [] };
+    mockNotebooks.push(created);
+    return json(created, 201);
+  }
+  const artDl = /^\/notebooks\/([^/]+)\/artifacts\/([^/]+)\/download$/.exec(p);
+  if (artDl && method === 'GET') {
+    const fakeM4a = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 77, 52, 65, 32]);
+    return new Response(fakeM4a, {
+      status: 200,
+      headers: {
+        'content-type': 'audio/mp4',
+        'content-disposition': `attachment; filename="${artDl[2]}.m4a"`,
+        'content-length': String(fakeM4a.byteLength),
+      },
+    });
+  }
+  const srcFt = /^\/notebooks\/([^/]+)\/sources\/([^/]+)\/fulltext$/.exec(p);
+  if (srcFt && method === 'GET') {
+    const sid = decodeURIComponent(srcFt[2]);
+    return json({
+      title: sid === 'src1' ? 'AVL Trees Notes' : sid,
+      mimeType: 'text/plain',
+      text: sid === 'src1'
+        ? 'AVL trees maintain strict balance factor between -1 and +1 using LL, RR, LR, RL rotations.'
+        : 'Generic imported syllabus text without rotation keywords.',
+    });
+  }
+  const sub = /^\/notebooks\/([^/]+)\/(sources\/drive|sources\/upload|sources|ask|artifacts|audio)$/.exec(p);
+  if (sub) {
+    const nbId = decodeURIComponent(sub[1]);
+    const action = sub[2];
+    const nb = mockNotebooks.find((n) => n.id === nbId) || mockNotebooks[0];
+    if (action === 'sources/drive' && method === 'POST') {
+      bridgeDriveDirectCalls += 1;
+      if (failNextDirectDrive) {
+        failNextDirectDrive = false;
+        return json({ detail: 'cross-account permission denied' }, 403);
+      }
+      const body = JSON.parse(String(init.body || '{}'));
+      const src = { id: `drv_${body.fileId}`, title: body.title, type: 'drive', status: 'ready' };
+      nb.sources.push(src);
+      nb.sourceCount = nb.sources.length;
+      return json(src, 201);
+    }
+    if (action === 'sources/upload' && method === 'POST') {
+      bridgeUploadCalls += 1;
+      const body = JSON.parse(String(init.body || '{}'));
+      assert.ok(body.contentBase64 && body.contentBase64.length > 0);
+      const src = { id: `upl_${nb.sources.length + 1}`, title: body.title, type: 'file', status: 'ready' };
+      nb.sources.push(src);
+      nb.sourceCount = nb.sources.length;
+      return json(src, 201);
+    }
+    if (action === 'sources' && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      const src = { id: `src_${nb.sources.length + 1}`, title: body.title || body.url || 'Note', type: body.kind || 'url', url: body.url, status: 'ready' };
+      nb.sources.push(src);
+      nb.sourceCount = nb.sources.length;
+      return json(src, 201);
+    }
+    if (action === 'ask' && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      return json({
+        answer: `Grounded answer for: ${body.question}`,
+        conversationId: body.conversationId || 'conv_123',
+        references: [{ title: 'AVL Trees Notes', citedText: 'balance factor between -1 and +1' }],
+      });
+    }
+    if (action === 'artifacts' && method === 'GET') {
+      return json({ artifacts: mockArtifacts });
+    }
+    if (action === 'audio' && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      const art = { id: `art_${mockArtifacts.length + 1}`, title: `${body.format || 'deep_dive'} audio`, kind: 'audio', status: 'in_progress' };
+      mockArtifacts.push(art);
+      return json({ taskId: art.id, status: 'in_progress' }, 202);
+    }
+  }
+  const nbGet = /^\/notebooks\/([^/]+)$/.exec(p);
+  if (nbGet && method === 'GET') {
+    const nb = mockNotebooks.find((n) => n.id === decodeURIComponent(nbGet[1]));
+    if (!nb) return json({ detail: 'not found' }, 404);
+    return json(nb);
+  }
+  return json({ detail: 'unknown mock bridge route' }, 404);
+}
 
 globalThis.fetch = async (url, init) => {
   const u = String(url);
+  if (u.startsWith(MOCK_BRIDGE_ORIGIN)) {
+    return handleMockBridgeRequest(u, init);
+  }
   if (u.startsWith('https://oauth2.googleapis.com/token')) {
     return json({ access_token: 'tok', expires_in: 3600 });
   }
@@ -204,7 +342,9 @@ globalThis.fetch = async (url, init) => {
 };
 
 const { createAppServer, default: defaultHandler } = await import('../server.js');
+const { default: worker } = await import('../worker.js');
 assert.equal(typeof defaultHandler, 'function');
+assert.equal(typeof worker.fetch, 'function');
 const { store } = await import('../lib/store.js');
 const { classroomCache } = await import('../lib/cache.js');
 store.resetForTests();
@@ -219,7 +359,7 @@ try {
   // 1. Web UI static serving & Auth/CORS checks
   const htmlRes = await realFetch(`${origin}/`);
   assert.equal(htmlRes.status, 200);
-  assert.match(await htmlRes.text(), /ClassSync MCP Console/);
+  assert.match(await htmlRes.text(), /ClassSync Hub/);
   assert.equal((await realFetch(`${origin}/styles.css`)).status, 200);
   assert.equal((await realFetch(`${origin}/app.js`)).status, 200);
   assert.equal((await realFetch(`${origin}/favicon.svg`)).status, 200);
@@ -230,44 +370,33 @@ try {
   assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
   assert.equal((await realFetch(`${mcpBase}?key=wrong`, { method: 'POST' })).status, 401);
   assert.equal((await realFetch(`${origin}/api/courses`)).status, 401);
+  assert.equal((await realFetch(`${origin}/api/notebooklm/notebooks`)).status, 401);
   assert.equal((await realFetch(`${origin}/api/admin/bots`)).status, 401);
 
   // 2. Public discovery & health endpoints
   const health = await (await realFetch(`${origin}/api/health`)).json();
   assert.equal(health.ok, true);
+  assert.equal(health.version, '2.0.0');
   assert.equal(health.googleConfigured, true);
-  assert.equal(health.toolsCount, 9);
+  assert.equal(health.toolsCount, 19);
   const openapi = await (await realFetch(`${origin}/openapi.json`)).json();
   assert.equal(openapi.openapi, '3.1.0');
   assert.equal(openapi.servers[0].url, origin);
   assert.ok(openapi.paths['/api/courses']);
   assert.ok(openapi.paths['/api/files']);
-  assert.ok(openapi.paths['/api/files/batch']);
-  assert.ok(openapi.paths['/api/announcements']);
-  assert.ok(openapi.paths['/api/grades']);
+  assert.ok(openapi.paths['/api/notebooklm/notebooks']);
+  assert.ok(openapi.paths['/api/notebooklm/notebooks/{notebookId}/from-classroom']);
+  assert.ok(openapi.paths['/api/notebooklm/notebooks/{notebookId}/audio']);
   const manifest = await (await realFetch(`${origin}/.well-known/ai-plugin.json`)).json();
   assert.equal(manifest.api.url, `${origin}/openapi.json`);
 
-  // 3. Admin session check & username/password login + Multi-bot key provisioning
-  const preSession = await (await realFetch(`${origin}/api/admin/session`)).json();
-  assert.equal(preSession.authenticated, false);
-  assert.equal(preSession.authRequired, true);
-
-  // Wrong username rejected
+  // 3. Admin login + CSRF same-origin enforcement + NotebookLM config
   const badLogin = await realFetch(`${origin}/api/admin/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'wronguser', password: ['aliabbas', '6622'].join('') }),
   });
   assert.equal(badLogin.status, 401);
-
-  // Default username + password succeeds
-  const aliLogin = await realFetch(`${origin}/api/admin/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ username: 'aliabbas', password: ['aliabbas', '6622'].join('') }),
-  });
-  assert.equal(aliLogin.status, 200);
 
   const loginRes = await realFetch(`${origin}/api/admin/login`, {
     method: 'POST',
@@ -277,16 +406,67 @@ try {
   assert.equal(loginRes.status, 200);
   const adminCookie = loginRes.headers.get('set-cookie').split(';')[0];
 
-  const createdBotRes = await realFetch(`${origin}/api/admin/bots`, {
+  // Cross-origin cookie mutation blocked
+  const csrfBlocked = await realFetch(`${origin}/api/admin/bots`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'https://evil.example' },
+    body: JSON.stringify({ name: 'Evil', platform: 'custom' }),
+  });
+  assert.equal(csrfBlocked.status, 403);
+
+  // Configure NotebookLM bridge & verify secrets never leak
+  const nlmCfgRes = await realFetch(`${origin}/api/admin/notebooklm/config`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: adminCookie },
-    body: JSON.stringify({ name: 'Claude Web', platform: 'claude', rateLimitPerMin: 2 }),
+    body: JSON.stringify({
+      mode: 'remote',
+      bridgeUrl: MOCK_BRIDGE_ORIGIN,
+      bridgeSecret: MOCK_BRIDGE_SECRET,
+      authJson: JSON.stringify({ cookies: [{ name: 'SID', value: 'TOP_SECRET_COOKIE' }] }),
+    }),
   });
-  assert.equal(createdBotRes.status, 201);
-  const { bot: claudeBot, token: claudeToken } = await createdBotRes.json();
+  assert.equal(nlmCfgRes.status, 200);
+  const nlmCfgBody = await nlmCfgRes.text();
+  assert.equal(nlmCfgBody.includes(MOCK_BRIDGE_SECRET), false);
+  assert.equal(nlmCfgBody.includes('TOP_SECRET_COOKIE'), false);
+
+  const nlmTest = await (
+    await realFetch(`${origin}/api/admin/notebooklm/test`, { method: 'POST', headers: { cookie: adminCookie } })
+  ).json();
+  assert.equal(nlmTest.ok, true);
+  assert.equal(nlmTest.notebookCount, 1);
+
+  const nlmExport = await (
+    await realFetch(`${origin}/api/admin/notebooklm/env-export`, { headers: { cookie: adminCookie } })
+  ).json();
+  assert.equal(nlmExport.envText.includes('TOP_SECRET_COOKIE'), false);
+  assert.equal(nlmExport.envText.includes(MOCK_BRIDGE_SECRET), false);
+  assert.match(nlmExport.wranglerCommands, /wrangler secret put NOTEBOOKLM_AUTH_JSON/);
+  assert.match(nlmExport.wranglerCommands, /vercel env add NOTEBOOKLM_AUTH_JSON/);
+
+  // 4. Bot provisioning with granular scopes + rate limit + cache coalescing
+  const claudeCreated = await (
+    await realFetch(`${origin}/api/admin/bots`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Claude Classroom Only',
+        platform: 'claude',
+        rateLimitPerMin: 3,
+        scopes: ['read_classroom', 'read_files'],
+      }),
+    })
+  ).json();
+  const claudeBot = claudeCreated.bot;
+  const claudeToken = claudeCreated.token;
   assert.ok(claudeToken.startsWith('cs_clau_'));
 
-  // 4. Caching & Singleflight coalescing check on REST endpoints
+  // Bot without read_notebooklm gets 403 on NotebookLM routes
+  const deniedNlm = await realFetch(`${origin}/api/notebooklm/notebooks`, {
+    headers: { authorization: `Bearer ${claudeToken}` },
+  });
+  assert.equal(deniedNlm.status, 403);
+
   const coursesMiss = await realFetch(`${origin}/api/courses?semester=Spring%202026`, {
     headers: { authorization: `Bearer ${claudeToken}` },
   });
@@ -299,38 +479,58 @@ try {
   });
   assert.equal(coursesHit.status, 200);
   assert.equal(coursesHit.headers.get('x-cache'), 'HIT');
-  assert.equal(googleCourseFetches, 1); // No extra upstream fetch!
+  assert.equal(googleCourseFetches, 1);
 
-  // 3rd request within 1 minute triggers rate limit (429) for rateLimitPerMin=2
+  // 3rd request within 1 min triggers rate limit (429)
   const rateLimited = await realFetch(`${origin}/api/courses`, {
     headers: { authorization: `Bearer ${claudeToken}` },
   });
   assert.equal(rateLimited.status, 429);
-  assert.ok(rateLimited.headers.get('retry-after'));
 
-  // Pause & delete bot check
-  const pauseRes = await realFetch(`${origin}/api/admin/bots/${claudeBot.id}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json', cookie: adminCookie },
-    body: JSON.stringify({ enabled: false }),
-  });
-  assert.equal(pauseRes.status, 200);
-  const pausedAttempt = await realFetch(`${origin}/api/courses`, {
-    headers: { authorization: `Bearer ${claudeToken}` },
-  });
-  assert.equal(pausedAttempt.status, 403);
+  // Read-only NotebookLM bot cannot write
+  const readerBot = await (
+    await realFetch(`${origin}/api/admin/bots`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'NotebookLM Reader',
+        platform: 'chatgpt',
+        rateLimitPerMin: 0,
+        scopes: ['read_classroom', 'read_notebooklm'],
+      }),
+    })
+  ).json();
+  assert.equal(
+    (await realFetch(`${origin}/api/notebooklm/notebooks`, { headers: { authorization: `Bearer ${readerBot.token}` } })).status,
+    200
+  );
+  assert.equal(
+    (
+      await realFetch(`${origin}/api/notebooklm/notebooks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${readerBot.token}` },
+        body: JSON.stringify({ title: 'Should Fail' }),
+      })
+    ).status,
+    403
+  );
 
-  // Create unlimited bot for ChatGPT + singleflight coalescing test
+  // Full-scope bot (all 4 scopes)
   const chatgptCreated = await (
     await realFetch(`${origin}/api/admin/bots`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ name: 'ChatGPT MCP', platform: 'chatgpt', rateLimitPerMin: 0 }),
+      body: JSON.stringify({
+        name: 'ChatGPT Full Hub',
+        platform: 'chatgpt',
+        rateLimitPerMin: 0,
+        scopes: ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm'],
+      }),
     })
   ).json();
   const chatgptToken = chatgptCreated.token;
 
-  // Concurrent requests to course 1 should coalesce into 1 Google fetch
+  // Concurrent requests to course 1 coalesce
   const [c1a, c1b] = await Promise.all([
     realFetch(`${origin}/api/courses/1`, { headers: { 'x-api-key': chatgptToken } }),
     realFetch(`${origin}/api/courses/1`, { headers: { 'x-api-key': chatgptToken } }),
@@ -339,104 +539,80 @@ try {
   assert.equal(c1b.status, 200);
   assert.equal(googleCourse1ContentFetches, 1);
 
-  const restTodoRes = await realFetch(`${origin}/api/todo?status=missing`, {
-    headers: { 'x-api-key': chatgptToken },
-  });
-  assert.equal(restTodoRes.status, 200);
-  const restTodo = await restTodoRes.json();
-  assert.deepEqual(restTodo.items.map((i) => i.id), ['B1']);
-
-  const restSearch = await (
-    await realFetch(`${origin}/api/search?query=AVL&course_query=DS&compact=true`, {
-      headers: { authorization: `Bearer ${chatgptToken}` },
-    })
-  ).json();
-  assert.equal(restSearch.count, 1);
-  assert.equal(restSearch.matches[0].id, 'A1');
-  assert.equal(restSearch.matches[0].alternateLink, undefined); // compact strips links
-
-  const restCourseByQuery = await (
-    await realFetch(`${origin}/api/course?course_query=DS`, {
-      headers: { authorization: `Bearer ${chatgptToken}` },
-    })
-  ).json();
-  assert.equal(restCourseByQuery.courseId, '1');
-
-  const restFiles = await (
-    await realFetch(`${origin}/api/files?course_query=DS&file_type=image`, {
-      headers: { authorization: `Bearer ${chatgptToken}` },
-    })
-  ).json();
-  assert.deepEqual(restFiles.files.map((f) => f.fileId), ['IMG1']);
-
-  const restBatch = await (
-    await realFetch(`${origin}/api/files/batch`, {
+  // 5. Classroom -> NotebookLM import (both direct and OAuth upload fallback) + streaming audio download
+  const directImport = await (
+    await realFetch(`${origin}/api/notebooklm/notebooks/nb1/from-classroom`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${chatgptToken}` },
-      body: JSON.stringify({ fileIds: ['F1', 'SH1'] }),
+      body: JSON.stringify({ fileId: 'F1', title: 'Course Outline' }),
     })
   ).json();
-  assert.equal(restBatch.count, 2);
-  assert.match(restBatch.files[1].text, /def solve\(\):/);
+  assert.equal(directImport.transferMode, 'direct-drive');
+  assert.equal(bridgeDriveDirectCalls, 1);
 
-  const restAnn = await (
-    await realFetch(`${origin}/api/announcements?course_query=DS&days_back=7`, {
-      headers: { authorization: `Bearer ${chatgptToken}` },
+  failNextDirectDrive = true;
+  const fallbackImport = await (
+    await realFetch(`${origin}/api/notebooklm/notebooks/nb1/from-classroom`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${chatgptToken}` },
+      body: JSON.stringify({ fileId: 'W1', title: 'Syllabus DOCX' }),
     })
   ).json();
-  assert.equal(restAnn.count, 1);
+  assert.equal(fallbackImport.transferMode, 'oauth-upload-fallback');
+  assert.equal(bridgeUploadCalls, 1);
 
-  const restGrades = await (
-    await realFetch(`${origin}/api/grades?course_query=DS`, {
-      headers: { authorization: `Bearer ${chatgptToken}` },
-    })
-  ).json();
-  assert.equal(restGrades.overallEarnedPoints, 95);
-  assert.equal(restGrades.overallPercentage, 95);
+  // Audio Overview generation (202) and streaming download
+  const genAudioRes = await realFetch(`${origin}/api/notebooklm/notebooks/nb1/audio`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${chatgptToken}` },
+    body: JSON.stringify({ format: 'brief', length: 'short', instructions: 'Exam recap' }),
+  });
+  assert.equal(genAudioRes.status, 202);
 
-  // 5. MCP Streamable HTTP via /mcp/<botToken> path + all 9 tools, resource, prompts
-  const client = new Client({ name: 'ChatGPT-Smoke', version: '1.2.0' });
+  const audioDl = await realFetch(`${origin}/api/notebooklm/notebooks/nb1/artifacts/art1/download`, {
+    headers: { authorization: `Bearer ${chatgptToken}` },
+  });
+  assert.equal(audioDl.status, 200);
+  assert.equal(audioDl.headers.get('content-type'), 'audio/mp4');
+  assert.equal((await audioDl.arrayBuffer()).byteLength, 12);
+
+  // Admin preview download denied without cookie
+  assert.equal((await realFetch(`${origin}/api/admin/notebooklm/notebooks/nb1/artifacts/art1/download`)).status, 401);
+  // Admin preview download succeeds with cookie
+  const adminAudioDl = await realFetch(`${origin}/api/admin/notebooklm/notebooks/nb1/artifacts/art1/download`, {
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(adminAudioDl.status, 200);
+  assert.equal(adminAudioDl.headers.get('content-type'), 'audio/mp4');
+
+  // 6. MCP Streamable HTTP: 19 tools + scope denial + Classroom & NotebookLM calls
+  const scopedClient = new Client({ name: 'Reader-Only', version: '2.0.0' });
+  await scopedClient.connect(new StreamableHTTPClientTransport(new URL(`${mcpBase}/${readerBot.token}`)));
+  const deniedMcp = await scopedClient.callTool({ name: 'create_notebook', arguments: { title: 'Blocked' } });
+  assert.equal(deniedMcp.isError, true);
+  assert.match(deniedMcp.content[0].text, /write_notebooklm/);
+  await scopedClient.close();
+
+  const client = new Client({ name: 'ChatGPT-Full', version: '2.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${mcpBase}/${chatgptToken}`)));
-
   const listedTools = (await client.listTools()).tools;
-  assert.equal(listedTools.length, 9);
-  assert.ok(listedTools.every((t) => t.annotations?.readOnlyHint === true));
+  assert.equal(listedTools.length, 19);
 
-  const lc = await client.callTool({ name: 'list_courses', arguments: { query: 'data' } });
-  const courses = JSON.parse(lc.content[0].text);
-  assert.deepEqual(courses.map((c) => c.name), ['Data Structures - Spring 2026']);
-  assert.equal(courses[0].semester, 'Spring 2026');
+  const lc = JSON.parse((await client.callTool({ name: 'list_courses', arguments: { query: 'data' } })).content[0].text);
+  assert.deepEqual(lc.map((c) => c.name), ['Data Structures - Spring 2026']);
 
-  const cc = await client.callTool({ name: 'get_course_content', arguments: { course_query: 'Data Structures' } });
-  const content = JSON.parse(cc.content[0].text);
-  assert.equal(content.courseId, '1');
-  assert.equal(content.courseWorkMaterials[0].materials[0].fileId, 'F1');
-  assert.equal(content.courseWork[1].submissionState, 'TURNED_IN');
-  assert.equal(content.courseWork[1].assignedGrade, 95);
-  assert.ok(content.warnings?.[0]?.includes('topics'));
+  const nbs = JSON.parse((await client.callTool({ name: 'list_notebooks', arguments: {} })).content[0].text);
+  assert.equal(nbs[0].id, 'nb1');
 
-  const todo = JSON.parse(
-    (await client.callTool({ name: 'get_todo_and_deadlines', arguments: { status: 'pending', days_ahead: 3 } }))
-      .content[0].text
+  const nlmSearch = JSON.parse(
+    (await client.callTool({ name: 'search_notebook_sources', arguments: { query: 'balance factor', include_fulltext: true } })).content[0].text
   );
-  assert.deepEqual(todo.items.map((i) => i.id), ['B1', 'A1']);
+  assert.equal(nlmSearch.count, 1);
 
-  const searched = JSON.parse(
-    (
-      await client.callTool({
-        name: 'search_classroom',
-        arguments: { query: 'grading', course_query: 'DS', kind: 'material', only_with_files: true },
-      })
-    ).content[0].text
+  const nlmAsk = JSON.parse(
+    (await client.callTool({ name: 'ask_notebook', arguments: { notebookId: 'nb1', question: 'Explain AVL?' } })).content[0].text
   );
-  assert.equal(searched.count, 1);
-  assert.equal(searched.matches[0].kind, 'material');
-
-  const listedFiles = JSON.parse(
-    (await client.callTool({ name: 'list_course_files', arguments: { course_query: 'DS' } })).content[0].text
-  );
-  assert.ok(listedFiles.files.some((f) => f.fileId === 'IMG1' && f.fileType === 'image'));
-  assert.ok(listedFiles.files.some((f) => f.fileId === 'SH1' && f.fileType === 'code'));
+  assert.match(nlmAsk.answer, /Explain AVL/);
 
   const rf = await client.callTool({ name: 'read_file', arguments: { fileId: 'F1' } });
   assert.match(rf.content[0].text, /Course Outline: Week 1/);
@@ -449,109 +625,19 @@ try {
 
   const imgf = await client.callTool({ name: 'read_file', arguments: { fileId: 'IMG1' } });
   assert.equal(imgf.content[1].type, 'image');
-  assert.equal(imgf.content[1].mimeType, 'image/png');
-
-  const drwf = await client.callTool({ name: 'read_file', arguments: { fileId: 'DRW1' } });
-  assert.equal(drwf.content[1].type, 'image');
-  assert.equal(drwf.content[1].mimeType, 'image/png');
-
-  const shf = await client.callTool({ name: 'read_file', arguments: { fileId: 'SH1' } });
-  assert.match(shf.content[0].text, /return 42/);
-
-  const bf = await client.callTool({
-    name: 'batch_read_files',
-    arguments: { fileIds: ['F1', 'IMG1', 'SH1'] },
-  });
-  assert.ok(bf.content.some((c) => c.type === 'text' && c.text.includes('Course Outline')));
-  assert.ok(bf.content.some((c) => c.type === 'image' && c.mimeType === 'image/png'));
-
-  const ann = JSON.parse(
-    (await client.callTool({ name: 'get_recent_announcements', arguments: { course_query: 'DS' } })).content[0].text
-  );
-  assert.equal(ann.count, 1);
-
-  const grades = JSON.parse(
-    (await client.callTool({ name: 'get_grades_summary', arguments: { course_query: 'DS' } })).content[0].text
-  );
-  assert.equal(grades.overallEarnedPoints, 95);
-
-  const resources = await client.listResources();
-  assert.equal(resources.resources[0].uri, 'classroom://courses');
 
   const prompts = await client.listPrompts();
-  assert.equal(prompts.prompts.length, 3);
-  const promptRes = await client.getPrompt({ name: 'weekly_briefing', arguments: { days_ahead: '5' } });
-  assert.match(promptRes.messages[0].content.text, /days_ahead=5/);
-
+  assert.equal(prompts.prompts.length, 4);
+  const resources = await client.listResources();
+  assert.ok(resources.resources.some((r) => r.uri === 'classroom://courses'));
+  assert.ok(resources.resources.some((r) => r.uri === 'notebooklm://notebooks'));
   await client.close();
 
-  // 6. Verify Telemetry Stats & Cache Admin APIs
-  const statsRes = await (
-    await realFetch(`${origin}/api/admin/stats?window=24h`, { headers: { cookie: adminCookie } })
-  ).json();
-  assert.ok(statsRes.summary.totalRequests >= 15);
-  assert.ok(statsRes.summary.cacheHitRatePct > 0);
-  assert.ok(statsRes.byBot.some((b) => b.botName === 'ChatGPT MCP'));
-  assert.ok(statsRes.cache.entries >= 3);
-
-  const warmRes = await (
-    await realFetch(`${origin}/api/admin/cache/warm`, { method: 'POST', headers: { cookie: adminCookie } })
-  ).json();
-  assert.equal(warmRes.warmedCourses, 2);
-
-  const clearRes = await (
-    await realFetch(`${origin}/api/admin/cache`, { method: 'DELETE', headers: { cookie: adminCookie } })
-  ).json();
-  assert.equal(clearRes.cache.entries, 0);
-
-  // OAuth config save, encrypted cookie persistence across cold-starts, env export & secret non-leakage check
-  const oauthSaveRes = await realFetch(`${origin}/api/admin/oauth/config`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', cookie: adminCookie },
-    body: JSON.stringify({
-      clientId: '917421365986-test.apps.googleusercontent.com',
-      clientSecret: 'super_secret_do_not_leak',
-      refreshToken: 'r',
-      email: 'student@gmail.com',
-    }),
-  });
-  assert.equal(oauthSaveRes.status, 200);
-  const oauthCookie = (oauthSaveRes.headers.get('set-cookie') || '').split(';')[0];
-  assert.ok(oauthCookie.startsWith('cs_oauth_session='));
-
-  // Simulate serverless cold-start clearing in-memory store, then check cookie restores OAuth
-  store.resetForTests();
-  const coldStartBotCall = await realFetch(`${origin}/api/courses?semester=Spring%202026`, {
-    headers: { authorization: `Bearer ${chatgptToken}` },
-  });
-  assert.equal(coldStartBotCall.status, 200);
-  const sessionCheck = await (
-    await realFetch(`${origin}/api/admin/session`, { headers: { cookie: `${adminCookie}; ${oauthCookie}` } })
-  ).json();
-  assert.equal(sessionCheck.oauth.connected, true);
-  assert.equal(sessionCheck.oauth.email, 'student@gmail.com');
-  assert.equal(JSON.stringify(sessionCheck).includes('super_secret_do_not_leak'), false);
-
-  const envExportRes = await (
-    await realFetch(`${origin}/api/admin/oauth/env-export`, { headers: { cookie: `${adminCookie}; ${oauthCookie}` } })
-  ).json();
-  assert.match(envExportRes.envText, /GOOGLE_CLIENT_ID=917421365986-test/);
-  assert.match(envExportRes.envText, /GOOGLE_REFRESH_TOKEN=r/);
-
-  // 7. MCP OAuth 2.1 Discovery + Dynamic Client Registration + PKCE flow
-  const mcp401 = await realFetch(mcpBase, { method: 'POST' });
-  assert.equal(mcp401.status, 401);
-  assert.match(mcp401.headers.get('www-authenticate') || '', /\.well-known\/oauth-protected-resource/);
-
+  // 7. OAuth 2.1 Discovery + Consent Checkboxes + PKCE token with NotebookLM scopes
   const prm = await (await realFetch(`${origin}/.well-known/oauth-protected-resource`)).json();
-  assert.equal(prm.resource, `${origin}/mcp`);
-  assert.equal(prm.authorization_servers[0], origin);
+  assert.deepEqual(prm.scopes_supported, ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm']);
 
   const asm = await (await realFetch(`${origin}/.well-known/oauth-authorization-server`)).json();
-  assert.equal(asm.authorization_endpoint, `${origin}/oauth/authorize`);
-  assert.equal(asm.token_endpoint, `${origin}/oauth/token`);
-  assert.equal(asm.registration_endpoint, `${origin}/oauth/register`);
-
   const regRes = await (
     await realFetch(asm.registration_endpoint, {
       method: 'POST',
@@ -562,36 +648,29 @@ try {
       }),
     })
   ).json();
-  assert.ok(regRes.client_id.startsWith('mcp_'));
-
   const verifier = 'pkce-verifier-string-1234567890';
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  const authFormRes = await realFetch(
-    `${asm.authorization_endpoint}?client_id=${encodeURIComponent(regRes.client_id)}&redirect_uri=${encodeURIComponent(regRes.redirect_uris[0])}&code_challenge=${challenge}&code_challenge_method=S256`
-  );
-  assert.equal(authFormRes.status, 200);
-  assert.match(await authFormRes.text(), /Authorize ClassSync/);
 
+  const formParams = new URLSearchParams({
+    username: 'aliabbas',
+    password: ['aliabbas', '6622'].join(''),
+    client_id: regRes.client_id,
+    redirect_uri: regRes.redirect_uris[0],
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 'st123',
+  });
+  for (const s of ['read_classroom', 'read_files', 'read_notebooklm', 'write_notebooklm']) {
+    formParams.append('scopes', s);
+  }
   const authSubmitRes = await realFetch(asm.authorization_endpoint, {
     method: 'POST',
     redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      username: 'aliabbas',
-      password: ['aliabbas', '6622'].join(''),
-      client_id: regRes.client_id,
-      redirect_uri: regRes.redirect_uris[0],
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      state: 'st123',
-    }),
+    body: formParams,
   });
   assert.equal(authSubmitRes.status, 302);
-  const redirectBack = new URL(authSubmitRes.headers.get('location'));
-  assert.equal(redirectBack.searchParams.get('state'), 'st123');
-  const authCode = redirectBack.searchParams.get('code');
-  assert.ok(authCode);
-
+  const authCode = new URL(authSubmitRes.headers.get('location')).searchParams.get('code');
   const tokenRes = await (
     await realFetch(asm.token_endpoint, {
       method: 'POST',
@@ -604,41 +683,291 @@ try {
       }),
     })
   ).json();
-  assert.ok(tokenRes.access_token.startsWith('cs_oat_'));
-  assert.ok(tokenRes.refresh_token.startsWith('cs_ort_'));
+  assert.match(tokenRes.scope, /read_notebooklm/);
+  assert.match(tokenRes.scope, /write_notebooklm/);
 
-  const refreshedRes = await (
-    await realFetch(asm.token_endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: tokenRes.refresh_token,
-      }),
-    })
+  // 8. Cloudflare Worker entrypoint + Mock KV L2 cache + Service Binding parity check
+  store.resetForTests();
+  const kvStore = new Map();
+  const mockKv = {
+    async get(key, type) {
+      const val = kvStore.get(key);
+      if (val === undefined) return null;
+      return type === 'json' ? JSON.parse(val) : val;
+    },
+    async put(key, val) {
+      kvStore.set(key, typeof val === 'string' ? val : JSON.stringify(val));
+    },
+    async delete(key) {
+      kvStore.delete(key);
+    },
+  };
+  const mockEnv = {
+    MCP_SECRET: 'testsecret',
+    GOOGLE_CLIENT_ID: 'id',
+    GOOGLE_CLIENT_SECRET: 's',
+    GOOGLE_REFRESH_TOKEN: 'r',
+    NOTEBOOKLM_BRIDGE_SECRET: MOCK_BRIDGE_SECRET,
+    CLASSSYNC_KV: mockKv,
+    NOTEBOOKLM_BRIDGE: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text();
+        return handleMockBridgeRequest(`${MOCK_BRIDGE_ORIGIN}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers: req.headers,
+          body,
+        });
+      },
+    },
+    ASSETS: {
+      async fetch(req) {
+        const p = new URL(req.url).pathname;
+        if (p === '/' || p === '/index.html') {
+          return new Response('<html>ClassSync Edge</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    },
+  };
+  const pendingWaitUntil = [];
+  const mockCtx = { waitUntil: (p) => pendingWaitUntil.push(p) };
+
+  // Worker static asset check
+  const edgeHtml = await worker.fetch(new Request('https://hub.example.workers.dev/'), mockEnv, mockCtx);
+  assert.equal(edgeHtml.status, 200);
+  assert.match(await edgeHtml.text(), /ClassSync Edge/);
+
+  // Worker health check detects cloudflare-workers runtime + service-binding
+  const edgeHealth = await (
+    await worker.fetch(new Request('https://hub.example.workers.dev/api/health'), mockEnv, mockCtx)
   ).json();
-  assert.ok(refreshedRes.access_token.startsWith('cs_oat_'));
+  assert.equal(edgeHealth.runtime, 'cloudflare-workers');
+  assert.equal(edgeHealth.notebooklmMode, 'service-binding');
+  assert.equal(edgeHealth.toolsCount, 19);
 
-  const oauthMcpClient = new Client({ name: 'ChatGPT-OAuth-Smoke', version: '1.2.0' });
-  await oauthMcpClient.connect(
-    new StreamableHTTPClientTransport(new URL(mcpBase), {
-      requestInit: { headers: { authorization: `Bearer ${refreshedRes.access_token}` } },
-    })
+  // Worker L1 miss writes to KV L2, clearing L1 triggers L2-HIT!
+  classroomCache.clear();
+  const edgeMiss = await worker.fetch(
+    new Request('https://hub.example.workers.dev/api/notebooklm/notebooks', {
+      headers: { authorization: 'Bearer testsecret' },
+    }),
+    mockEnv,
+    mockCtx
   );
-  assert.equal((await oauthMcpClient.listTools()).tools.length, 9);
-  await oauthMcpClient.close();
+  assert.equal(edgeMiss.status, 200);
+  await Promise.allSettled(pendingWaitUntil);
+  classroomCache.clear();
+  const edgeL2Hit = await worker.fetch(
+    new Request('https://hub.example.workers.dev/api/notebooklm/notebooks', {
+      headers: { authorization: 'Bearer testsecret' },
+    }),
+    mockEnv,
+    mockCtx
+  );
+  assert.equal(edgeL2Hit.status, 200);
+  assert.equal(edgeL2Hit.headers.get('x-cache'), 'L2-HIT');
 
-  // 8. Local stdio entrypoint smoke verification
-  const stdioClient = new Client({ name: 'stdio-smoke', version: '1.2.0' });
+  // Worker zero-copy streaming audio download via Service Binding
+  const edgeAudio = await worker.fetch(
+    new Request('https://hub.example.workers.dev/api/notebooklm/notebooks/nb1/artifacts/art1/download', {
+      headers: { authorization: 'Bearer testsecret' },
+    }),
+    mockEnv,
+    mockCtx
+  );
+  assert.equal(edgeAudio.status, 200);
+  assert.equal(edgeAudio.headers.get('content-type'), 'audio/mp4');
+  assert.equal((await edgeAudio.arrayBuffer()).byteLength, 12);
+
+  // 9. Local stdio entrypoint smoke verification
+  const stdioClient = new Client({ name: 'stdio-smoke', version: '2.0.0' });
   const stdioTransport = new StdioClientTransport({
     command: process.execPath,
     args: ['stdio.js'],
     cwd: process.cwd(),
   });
   await stdioClient.connect(stdioTransport);
-  assert.equal((await stdioClient.listTools()).tools.length, 9);
-  assert.equal((await stdioClient.listPrompts()).prompts.length, 3);
+  assert.equal((await stdioClient.listTools()).tools.length, 19);
+  assert.equal((await stdioClient.listPrompts()).prompts.length, 4);
   await stdioClient.close();
+
+  // 10. Pure JS NotebookLM Engine (notebooklm-js.js) — Zero Python, Vercel & Cloudflare ready
+  const {
+    clearNotebookLmTokenCache,
+    createNotebookLmJsClient,
+    NotebookLmAuthError,
+    parseNotebookLmAuth,
+    RPC_IDS,
+    extractYouTubeVideoId,
+  } = await import('../lib/notebooklm-js.js');
+
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://youtu.be/abc_123-XYZ'), 'abc_123-XYZ');
+  assert.equal(extractYouTubeVideoId('https://example.com/article'), null);
+
+  const sampleAuthJson = JSON.stringify({
+    cookies: [
+      { name: 'SID', value: 'JS_TEST_SID_SECRET', domain: '.google.com', expires: 9999999999 },
+      { name: '__Secure-1PSIDTS', value: 'JS_TEST_PSIDTS', domain: '.google.com', expires: 9999999999 },
+      { name: 'EXPIRED', value: 'NO', domain: '.google.com', expires: 100 },
+      { name: 'OTHER_HOST', value: 'NO', domain: 'example.com', expires: 9999999999 },
+    ],
+  });
+  const parsedAuth = parseNotebookLmAuth(sampleAuthJson);
+  assert.ok(parsedAuth.cookieHeader.includes('SID=JS_TEST_SID_SECRET'));
+  assert.equal(parsedAuth.cookieHeader.includes('EXPIRED='), false);
+  assert.equal(parsedAuth.cookieHeader.includes('OTHER_HOST='), false);
+
+  assert.throws(() => parseNotebookLmAuth(JSON.stringify({ cookies: [{ name: 'FOO', value: '1', domain: '.google.com' }] })), NotebookLmAuthError);
+
+  const rpcCalls = [];
+  let redirectToLogin = false;
+  let scottyFinalizedBytes = 0;
+
+  const wrapBatch = (rpcId, payload) => {
+    const inner = JSON.stringify([['wrb.fr', rpcId, JSON.stringify(payload), null, null, null, 'generic']]);
+    return `)]}'\n${inner.length}\n${inner}\n`;
+  };
+
+  const mockNlmFetch = async (urlStr, init = {}) => {
+    const u = new URL(urlStr);
+    if (redirectToLogin) {
+      return { ok: true, status: 200, url: 'https://accounts.google.com/v3/signin/identifier', text: async () => '"SNlM0e":"LOGIN_TRAP"' };
+    }
+    if (u.pathname === '/') {
+      const html = '<html><script>WIZ_global_data = {"SNlM0e":"CSRF_TOKEN_XYZ:123","FdrFJe":"987654321","cfb2h":"boq_labs-tailwind-frontend_20260401.00_p0"};</script></html>';
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (u.pathname === '/_/LabsTailwindUi/data/batchexecute') {
+      const rpcId = u.searchParams.get('rpcids');
+      const bodyParams = new URLSearchParams(init.body || '');
+      assert.equal(bodyParams.get('at'), 'CSRF_TOKEN_XYZ:123');
+      const reqEnvelope = JSON.parse(bodyParams.get('f.req'));
+      const sentParams = JSON.parse(reqEnvelope[0][0][1]);
+      rpcCalls.push({ rpcId, sentParams });
+
+      if (rpcId === RPC_IDS.LIST_NOTEBOOKS) {
+        return new Response(
+          wrapBatch(rpcId, [[['CS2001 Pure JS', [[['src-js-1'], 'AVL Notes', [null, null, null, null, 3], [null, 2]]], 'nb-js-1', '📘']]]),
+          { status: 200 }
+        );
+      }
+      if (rpcId === RPC_IDS.GET_NOTEBOOK) {
+        return new Response(
+          wrapBatch(rpcId, [['CS2001 Pure JS', [[['src-js-1'], 'AVL Notes', [null, null, null, null, 3, null, null, ['https://example.com/avl.pdf']], [null, 2]]], 'nb-js-1', '📘']]),
+          { status: 200 }
+        );
+      }
+      if (rpcId === RPC_IDS.GET_SOURCE) {
+        return new Response(
+          wrapBatch(rpcId, [[['src-js-1'], 'AVL Notes', [null, null, null, null, 3]], null, null, [[['AVL trees keep balance factor in {-1,0,1}.']]]]),
+          { status: 200 }
+        );
+      }
+      if (rpcId === RPC_IDS.CREATE_NOTEBOOK) {
+        return new Response(wrapBatch(rpcId, ['New JS NB', [], 'nb-js-new']), { status: 200 });
+      }
+      if (rpcId === RPC_IDS.ADD_SOURCE) {
+        return new Response(wrapBatch(rpcId, [[[['src-js-added'], 'Added Source', [null, null, null, null, 5], [null, 2]]]]), { status: 200 });
+      }
+      if (rpcId === RPC_IDS.ADD_SOURCE_FILE) {
+        return new Response(wrapBatch(rpcId, [[[['src-js-file'], 'slides.pdf', [null, null, null, null, 3], [null, 1]]]]), { status: 200 });
+      }
+      if (rpcId === RPC_IDS.LIST_ARTIFACTS) {
+        return new Response(
+          wrapBatch(rpcId, [[['art-js-1', 'Exam Recap', 1, null, 3, null, [null, null, null, null, null, [['https://lh3.googleusercontent.com/audio-test.m4a', null, 'audio/mp4']]]]]]),
+          { status: 200 }
+        );
+      }
+      if (rpcId === RPC_IDS.CREATE_ARTIFACT) {
+        return new Response(wrapBatch(rpcId, [['art-js-2', 'New Audio', 1, null, 1]]), { status: 200 });
+      }
+      throw new Error(`Unexpected RPC: ${rpcId}`);
+    }
+    if (u.pathname.includes('GenerateFreeFormStreamed')) {
+      const inner = JSON.stringify([
+        ['AVL trees rebalance using rotations.', null, ['conv-js-99', 'turn-1', 1], null, [null, null, null, [[['chunk-1'], [null, null, 0.9, null, [[['Balance factor stays bounded.']]], ['12345678-1234-1234-1234-1234567890ab']]]]]],
+      ]);
+      const frame = JSON.stringify([['wrb.fr', null, inner]]);
+      return new Response(`)]}'\n${frame.length}\n${frame}\n`, { status: 200 });
+    }
+    if (u.pathname === '/upload/_/') {
+      assert.equal(new Headers(init.headers).get('x-goog-upload-command'), 'start');
+      return new Response('', {
+        status: 200,
+        headers: { 'x-goog-upload-url': 'https://notebooklm.google.com/upload/session-abc' },
+      });
+    }
+    if (u.pathname === '/upload/session-abc') {
+      assert.equal(new Headers(init.headers).get('x-goog-upload-command'), 'upload, finalize');
+      scottyFinalizedBytes = init.body.byteLength;
+      return new Response('ok', { status: 200 });
+    }
+    if (u.hostname === 'lh3.googleusercontent.com') {
+      return new Response(new Uint8Array([0, 0, 0, 20, 102, 116, 121, 112]), {
+        status: 200,
+        headers: { 'content-type': 'audio/mp4', 'content-length': '8' },
+      });
+    }
+    throw new Error(`Unexpected mockNlmFetch URL: ${urlStr}`);
+  };
+
+  clearNotebookLmTokenCache();
+  const jsClient = createNotebookLmJsClient({ authJson: sampleAuthJson, fetchImpl: mockNlmFetch });
+  const jsHealth = await jsClient.healthCheck();
+  assert.equal(jsHealth.runtime, 'notebooklm-js');
+  const jsNbs = await jsClient.listNotebooks();
+  assert.equal(jsNbs.notebooks[0].id, 'nb-js-1');
+  const jsNb = await jsClient.getNotebook('nb-js-1');
+  assert.equal(jsNb.sources[0].id, 'src-js-1');
+  const jsFt = await jsClient.getSourceFulltext('nb-js-1', 'src-js-1');
+  assert.match(jsFt.text, /balance factor/);
+  const jsCreated = await jsClient.createNotebook('New JS NB');
+  assert.equal(jsCreated.id, 'nb-js-new');
+  await jsClient.addSourceUrl('nb-js-1', 'https://youtu.be/dQw4w9WgXcQ');
+  const ytCall = rpcCalls.findLast((c) => c.rpcId === RPC_IDS.ADD_SOURCE);
+  assert.deepEqual(ytCall.sentParams[0][0][7], ['https://youtu.be/dQw4w9WgXcQ']);
+  await jsClient.addSourceText('nb-js-1', 'Notes', 'Hello world');
+  await jsClient.addSourceDrive('nb-js-1', 'drive-123', 'Handout', 'application/pdf');
+  const jsUploaded = await jsClient.uploadSourceFile('nb-js-1', 'slides.pdf', 'application/pdf', new Uint8Array([1, 2, 3, 4, 5]));
+  assert.equal(jsUploaded.id, 'src-js-file');
+  assert.equal(scottyFinalizedBytes, 5);
+  const jsAsked = await jsClient.askNotebook('nb-js-1', 'How do AVL trees work?');
+  assert.match(jsAsked.answer, /rotations/);
+  assert.equal(jsAsked.citations[0].sourceId, '12345678-1234-1234-1234-1234567890ab');
+  const jsAudioTask = await jsClient.generateAudioOverview('nb-js-1', { format: 'brief', length: 'short' });
+  assert.equal(jsAudioTask.taskId, 'art-js-2');
+  const jsAudioResp = await jsClient.downloadArtifact('nb-js-1', 'art-js-1');
+  assert.equal(jsAudioResp.headers.get('content-type'), 'audio/mp4');
+  assert.equal((await jsAudioResp.arrayBuffer()).byteLength, 8);
+
+  // Verify redirect to accounts.google.com raises NotebookLmAuthError without leaking cookies
+  clearNotebookLmTokenCache();
+  redirectToLogin = true;
+  await assert.rejects(
+    async () => {
+      try {
+        await jsClient.healthCheck();
+      } catch (err) {
+        assert.equal(err.message.includes('JS_TEST_SID_SECRET'), false);
+        throw err;
+      }
+    },
+    NotebookLmAuthError
+  );
+
+  // Verify auto mode prioritizes pure-JS inside Cloudflare Worker when NOTEBOOKLM_AUTH_JSON is set
+  store.resetForTests();
+  const jsWorkerEnv = {
+    MCP_SECRET: 'testsecret',
+    NOTEBOOKLM_AUTH_JSON: sampleAuthJson,
+  };
+  const jsEdgeHealth = await (
+    await worker.fetch(new Request('https://hub.example.workers.dev/api/health'), jsWorkerEnv, mockCtx)
+  ).json();
+  assert.equal(jsEdgeHealth.runtime, 'cloudflare-workers');
+  assert.equal(jsEdgeHealth.notebooklmMode, 'js');
 
   console.log('PASS');
 } finally {

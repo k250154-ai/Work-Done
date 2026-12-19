@@ -1,7 +1,7 @@
 {
-  "name": "classsync-classroom",
-  "version": "1.2.0",
-  "description": "Read-only Google Classroom & Drive assistant bundle for searching specific classes, reading PDFs/slides/code/images, checking deadlines, announcements, and grades.",
+  "name": "classsync-hub",
+  "version": "2.0.0",
+  "description": "Cloudflare-optimized Google Classroom, Drive, and NotebookLM (notebooklm-py) assistant bundle for searching classes, reading PDFs/slides/code/images, syncing files to NotebookLM, grounded Q&A, and Audio Overviews.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"
 }

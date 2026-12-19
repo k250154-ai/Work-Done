@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ClassSync MCP Console</title>
+    <title>ClassSync Hub — Classroom &amp; NotebookLM</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -17,7 +17,7 @@
           <span class="brand-dot" aria-hidden="true"></span>
           <div>
             <h1>ClassSync</h1>
-            <p class="muted">Sign in to Console</p>
+            <p class="muted">Sign in to Hub Console</p>
           </div>
         </div>
         <form id="login-form" class="stack-sm">
@@ -44,7 +44,7 @@
             <div>
               <div class="brand-title-row">
                 <h1>ClassSync</h1>
-                <span class="badge badge-sage">MCP v1.2</span>
+                <span class="badge badge-sage" id="hub-version-badge">v2.0 · 19 Tools</span>
               </div>
               <span class="brand-sub mono" id="origin-label">localhost</span>
             </div>
@@ -54,15 +54,20 @@
             <button class="tab active" data-tab="connectors">Connectors</button>
             <button class="tab" data-tab="usage">Usage &amp; Cache</button>
             <button class="tab" data-tab="classroom">Classroom</button>
+            <button class="tab" data-tab="notebooks">Notebooks</button>
           </nav>
 
           <div class="topbar-actions">
-            <div id="oauth-pill" class="oauth-pill" title="Google Classroom OAuth Status">
+            <button id="oauth-pill-btn" class="oauth-pill pill-btn" title="Google Classroom OAuth Settings">
               <span class="status-dot"></span>
               <span id="oauth-pill-text">Checking OAuth...</span>
-            </div>
+            </button>
+            <button id="nlm-pill-btn" class="oauth-pill nlm-pill pill-btn" title="NotebookLM Bridge Settings (teng-lin/notebooklm-py)">
+              <span class="status-dot"></span>
+              <span id="nlm-pill-text">NotebookLM</span>
+            </button>
             <button id="oauth-action-btn" class="btn btn-ghost btn-sm hidden">Connect Google</button>
-            <button id="warm-cache-top" class="btn btn-ghost btn-sm" title="Pre-load active courses &amp; deadlines into memory">Warm Cache</button>
+            <button id="warm-cache-top" class="btn btn-ghost btn-sm" title="Pre-load active courses &amp; deadlines into cache">Warm Cache</button>
             <button id="logout-btn" class="btn btn-ghost btn-sm hidden">Lock</button>
           </div>
         </div>
@@ -147,13 +152,27 @@
                 <span>Rate Limit (req / min, 0 = unlimited)</span>
                 <input id="bot-rate-input" type="number" min="0" max="10000" value="60" />
               </label>
-              <label class="field">
-                <span>Scopes</span>
-                <select id="bot-scope-input">
-                  <option value="read_classroom,read_files">Classroom + Drive Files (Full Read)</option>
-                  <option value="read_classroom">Classroom Metadata Only (No Files)</option>
-                </select>
-              </label>
+              <div class="field" style="grid-column: 1 / -1;">
+                <span>Permissions (toggle Classroom &amp; NotebookLM scopes per bot)</span>
+                <div class="scope-checkbox-grid">
+                  <label class="scope-check">
+                    <input type="checkbox" name="bot-scopes" value="read_classroom" checked />
+                    <span><strong>read_classroom</strong><small>Courses, deadlines, grades &amp; announcements</small></span>
+                  </label>
+                  <label class="scope-check">
+                    <input type="checkbox" name="bot-scopes" value="read_files" checked />
+                    <span><strong>read_files</strong><small>Extract Drive docs, slides, PDFs &amp; images</small></span>
+                  </label>
+                  <label class="scope-check">
+                    <input type="checkbox" name="bot-scopes" value="read_notebooklm" checked />
+                    <span><strong>read_notebooklm</strong><small>List/search/read notebooks, ask Q&amp;A &amp; audio status</small></span>
+                  </label>
+                  <label class="scope-check">
+                    <input type="checkbox" name="bot-scopes" value="write_notebooklm" />
+                    <span><strong>write_notebooklm</strong><small>Create notebooks, send Classroom files &amp; generate Audio Overviews</small></span>
+                  </label>
+                </div>
+              </div>
             </div>
             <div class="row justify-end gap-sm">
               <button type="button" id="cancel-new-bot-btn" class="btn btn-ghost btn-sm">Cancel</button>
@@ -272,19 +291,34 @@
                 </select>
                 <select id="filter-op" class="select-sm">
                   <option value="">All Tools</option>
-                  <option value="list_courses">list_courses</option>
-                  <option value="get_course_content">get_course_content</option>
-                  <option value="get_todo_and_deadlines">get_todo_and_deadlines</option>
-                  <option value="search_classroom">search_classroom</option>
-                  <option value="list_course_files">list_course_files</option>
-                  <option value="read_file">read_file</option>
-                  <option value="batch_read_files">batch_read_files</option>
-                  <option value="get_recent_announcements">get_recent_announcements</option>
-                  <option value="get_grades_summary">get_grades_summary</option>
+                  <optgroup label="Classroom">
+                    <option value="list_courses">list_courses</option>
+                    <option value="get_course_content">get_course_content</option>
+                    <option value="get_todo_and_deadlines">get_todo_and_deadlines</option>
+                    <option value="search_classroom">search_classroom</option>
+                    <option value="list_course_files">list_course_files</option>
+                    <option value="read_file">read_file</option>
+                    <option value="batch_read_files">batch_read_files</option>
+                    <option value="get_recent_announcements">get_recent_announcements</option>
+                    <option value="get_grades_summary">get_grades_summary</option>
+                  </optgroup>
+                  <optgroup label="NotebookLM">
+                    <option value="list_notebooks">list_notebooks</option>
+                    <option value="get_notebook">get_notebook</option>
+                    <option value="search_notebook_sources">search_notebook_sources</option>
+                    <option value="read_notebook_source">read_notebook_source</option>
+                    <option value="ask_notebook">ask_notebook</option>
+                    <option value="get_notebook_artifacts">get_notebook_artifacts</option>
+                    <option value="create_notebook">create_notebook</option>
+                    <option value="add_notebook_source">add_notebook_source</option>
+                    <option value="add_classroom_file_to_notebook">add_classroom_file_to_notebook</option>
+                    <option value="generate_audio_overview">generate_audio_overview</option>
+                  </optgroup>
                 </select>
                 <select id="filter-cache" class="select-sm">
                   <option value="">All Cache</option>
-                  <option value="HIT">HIT</option>
+                  <option value="HIT">HIT (L1)</option>
+                  <option value="L2-HIT">L2-HIT (KV)</option>
                   <option value="STALE">STALE</option>
                   <option value="MISS">MISS</option>
                 </select>
@@ -338,6 +372,7 @@
           <!-- Courses View -->
           <div id="view-courses" class="classroom-split">
             <div class="card courses-pane">
+              <input id="courses-filter-input" type="search" class="mb-sm" placeholder="Filter courses..." />
               <div class="row between gap-xs wrap mb-sm">
                 <div id="semester-pills" class="pill-tabs"></div>
               </div>
@@ -368,6 +403,45 @@
               <button type="submit" class="btn btn-primary btn-sm">Search</button>
             </form>
             <div id="search-results" class="stack-xs"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: NOTEBOOKS (NotebookLM) -->
+        <section id="tab-notebooks" class="tab-panel hidden">
+          <div class="section-head wrap gap-sm">
+            <div>
+              <h2>NotebookLM Workspace</h2>
+              <p class="muted">Inspect notebooks, read sources, ask grounded questions, and generate Audio Overviews via your Cloudflare <code>notebooklm-py</code> bridge.</p>
+            </div>
+            <div class="row gap-xs wrap">
+              <button id="nlm-open-settings-btn" class="btn btn-ghost btn-sm">Bridge Settings</button>
+              <button id="nlm-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+              <button id="nlm-new-btn" class="btn btn-primary btn-sm">+ New Notebook</button>
+            </div>
+          </div>
+
+          <div id="nlm-unconfigured-banner" class="banner warn hidden">
+            NotebookLM bridge is not connected yet. Click <strong>Bridge Settings</strong> to point ClassSync to your Cloudflare Containers or Python Workers <code>notebooklm-py</code> deployment.
+          </div>
+
+          <div id="nlm-meta-bar" class="meta-strip mono hidden"></div>
+
+          <form id="nlm-create-form" class="card form-card hidden">
+            <div class="row gap-sm wrap">
+              <input id="nlm-create-title" type="text" placeholder="Notebook title (e.g. Data Structures Finals)" maxlength="120" required style="flex:1; min-width: 220px;" />
+              <button type="button" id="nlm-create-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Create Notebook</button>
+            </div>
+          </form>
+
+          <div class="classroom-split">
+            <div class="card courses-pane">
+              <input id="nlm-filter-input" type="search" class="mb-sm" placeholder="Filter notebooks..." />
+              <div id="nlm-list" class="stack-xs"></div>
+            </div>
+            <div id="nlm-detail-pane" class="card detail-pane">
+              <p class="muted">Select a notebook to browse its sources, ask grounded questions, or manage Audio Overviews.</p>
+            </div>
           </div>
         </section>
       </main>
@@ -416,9 +490,10 @@
 
           <div id="oauth-env-box" class="work-card hidden">
             <div class="row between gap-xs wrap">
-              <span class="muted" style="font-size:12px;">Sync these 4 keys to Vercel Env so chatbots work permanently across restarts:</span>
+              <span class="muted" style="font-size:12px;">Sync these secrets to Cloudflare Workers (<code>wrangler secret put</code>) so bots persist globally:</span>
               <div class="row gap-xs">
-                <button id="copy-vercel-env-btn" type="button" class="btn btn-primary btn-xs">Copy 4 Keys</button>
+                <button id="copy-cf-env-btn" type="button" class="btn btn-primary btn-xs">Copy .env</button>
+                <button id="copy-cf-cmd-btn" type="button" class="btn btn-ghost btn-xs">Copy Wrangler Cmds</button>
                 <button id="oauth-disconnect-modal-btn" type="button" class="btn btn-danger-ghost btn-xs">Disconnect</button>
               </div>
             </div>
@@ -442,6 +517,88 @@
               <button type="submit" class="btn btn-ghost btn-sm">Save Credentials</button>
             </form>
           </details>
+        </div>
+      </div>
+    </div>
+
+    <!-- NotebookLM Bridge Settings Modal -->
+    <div id="nlm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nlm-modal-title">
+      <div class="modal-card" style="max-width: 580px;">
+        <div class="modal-head">
+          <div>
+            <h3 id="nlm-modal-title">NotebookLM Bridge (teng-lin/notebooklm-py)</h3>
+            <span id="nlm-modal-sub" class="muted mono"></span>
+          </div>
+          <button id="close-nlm-modal" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="modal-body stack-sm">
+          <div class="work-card">
+            <p class="muted" style="font-size:12px;">
+              <strong>Built-in pure JS engine</strong> — works directly on <strong>Vercel</strong>, <strong>Cloudflare Workers</strong>, and <strong>Node.js</strong> with zero Python bridge. Just paste your NotebookLM <code>storage_state.json</code> cookies (or set <code>NOTEBOOKLM_AUTH_JSON</code>). External <code>notebooklm-py</code> bridge options remain available below.
+            </p>
+          </div>
+          <form id="nlm-config-form" class="stack-sm">
+            <label class="field">
+              <span>Connection Mode</span>
+              <select id="nlm-mode-input">
+                <option value="auto">Auto (Built-in JS → Service Binding → Remote Bridge)</option>
+                <option value="js">Built-in JS (Vercel / Cloudflare / Node — Zero Python)</option>
+                <option value="service-binding">Advanced: Cloudflare Service Binding (NOTEBOOKLM_BRIDGE)</option>
+                <option value="remote">Advanced: Remote HTTPS Bridge URL (notebooklm-py)</option>
+                <option value="local">Advanced: Local Python Subprocess (notebooklm-py)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>NotebookLM Session Cookies (<code>NOTEBOOKLM_AUTH_JSON</code> — stored server-side only)</span>
+              <textarea id="nlm-auth-json-input" class="mono" rows="4" placeholder='Paste Playwright storage_state.json (from `notebooklm login`) or Cookie header. Never returned to the browser.'></textarea>
+            </label>
+            <label class="field">
+              <span>Optional External Bridge HTTPS URL</span>
+              <input id="nlm-url-input" type="url" class="mono" placeholder="https://classsync-notebooklm-bridge.<acct>.workers.dev" />
+            </label>
+            <label class="field">
+              <span>Optional Bridge Bearer Secret (<code>NOTEBOOKLM_BRIDGE_SECRET</code>)</span>
+              <input id="nlm-secret-input" type="password" class="mono" placeholder="Leave blank to keep existing secret" />
+            </label>
+            <div class="row between gap-xs wrap">
+              <div class="row gap-xs">
+                <button id="nlm-test-btn" type="button" class="btn btn-ghost btn-sm">Test Connection</button>
+                <button id="nlm-copy-env-btn" type="button" class="btn btn-ghost btn-sm">Copy Wrangler Cmds</button>
+              </div>
+              <div class="row gap-xs">
+                <button id="nlm-disconnect-btn" type="button" class="btn btn-danger-ghost btn-sm">Disconnect</button>
+                <button type="submit" class="btn btn-primary btn-sm">Save Bridge</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Send Classroom File to NotebookLM Modal -->
+    <div id="send-to-nb-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="send-to-nb-title">
+      <div class="modal-card" style="max-width: 480px;">
+        <div class="modal-head">
+          <div>
+            <h3 id="send-to-nb-title">Send to NotebookLM</h3>
+            <span id="send-to-nb-file-label" class="muted mono"></span>
+          </div>
+          <button id="close-send-to-nb" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="modal-body stack-sm">
+          <form id="send-to-nb-form" class="stack-sm">
+            <label class="field">
+              <span>Target Notebook</span>
+              <select id="send-to-nb-select" required></select>
+            </label>
+            <p class="muted" style="font-size:12px;">
+              Tries direct Google Drive import first. If Classroom and NotebookLM use different accounts (e.g. university vs personal Gmail), ClassSync automatically streams bytes over OAuth.
+            </p>
+            <div class="row justify-end gap-xs">
+              <button type="button" id="cancel-send-to-nb" class="btn btn-ghost btn-sm">Cancel</button>
+              <button type="submit" id="submit-send-to-nb" class="btn btn-primary btn-sm">Import File</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>

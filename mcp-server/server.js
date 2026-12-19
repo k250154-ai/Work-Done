@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,10 +9,11 @@ import pluginHandler from './routes/plugin.js';
 import adminHandler from './routes/admin.js';
 import authHandler from './routes/auth.js';
 import oauthHandler from './routes/oauth.js';
+import { authenticateBot, hasScope, isAdminAuthorized, sendJson } from './lib/http.js';
+import { streamNotebookArtifactResponse } from './lib/notebooklm.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Explicit file paths so Vercel's @vercel/nft tracer bundles all static UI assets
 const STATIC_ASSETS = {
   '/': {
     file: path.join(__dirname, 'public', 'index.html'),
@@ -39,6 +41,26 @@ const FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0B0F0C"/><rect x="7" y="7" width="18" height="18" rx="5" fill="#99D98C"/></svg>';
 
 const staticCache = new Map();
+
+function matchArtifactDownload(pathname) {
+  const adminMatch = /^\/api\/admin\/notebooklm\/notebooks\/([^/]+)\/artifacts\/([^/]+)\/download$/.exec(pathname);
+  if (adminMatch) {
+    return {
+      isAdmin: true,
+      notebookId: decodeURIComponent(adminMatch[1]),
+      artifactId: decodeURIComponent(adminMatch[2]),
+    };
+  }
+  const restMatch = /^\/api\/notebooklm\/notebooks\/([^/]+)\/artifacts\/([^/]+)\/download$/.exec(pathname);
+  if (restMatch) {
+    return {
+      isAdmin: false,
+      notebookId: decodeURIComponent(restMatch[1]),
+      artifactId: decodeURIComponent(restMatch[2]),
+    };
+  }
+  return null;
+}
 
 function serveStatic(req, res, pathname) {
   if (pathname === '/favicon.svg') {
@@ -77,6 +99,7 @@ function serveStatic(req, res, pathname) {
   res.setHeader('content-type', asset.mime);
   res.setHeader('vary', 'Accept-Encoding');
   res.setHeader('cache-control', asset.cache);
+  res.setHeader('x-content-type-options', 'nosniff');
   if (accept.includes('gzip')) {
     res.setHeader('content-encoding', 'gzip');
     res.end(entry.gz);
@@ -109,6 +132,39 @@ export default async function handler(req, res) {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     if (!req.query) req.query = Object.fromEntries(url.searchParams);
+
+    const dl = matchArtifactDownload(pathname);
+    if (dl && (req.method || 'GET').toUpperCase() === 'GET') {
+      if (dl.isAdmin) {
+        if (!isAdminAuthorized(req)) {
+          return sendJson(res, 401, { error: 'admin_unauthorized' });
+        }
+      } else {
+        const auth = await authenticateBot(req);
+        if (!auth.authorized) {
+          return sendJson(res, auth.status || 401, { error: auth.error || 'unauthorized' });
+        }
+        if (!hasScope(auth.bot, 'read_notebooklm')) {
+          return sendJson(res, 403, { error: 'forbidden', message: 'Bot key lacks read_notebooklm scope.' });
+        }
+      }
+      try {
+        const upstream = await streamNotebookArtifactResponse(dl.notebookId, dl.artifactId);
+        res.statusCode = upstream.status || 200;
+        upstream.headers.forEach((v, k) => res.setHeader(k, v));
+        if (upstream.body) {
+          Readable.fromWeb(upstream.body).pipe(res);
+        } else {
+          res.end();
+        }
+      } catch (e) {
+        if (!res.headersSent) {
+          return sendJson(res, 502, { error: String(e?.message || e) });
+        }
+        res.end();
+      }
+      return;
+    }
 
     if (serveStatic(req, res, pathname)) return;
 
@@ -161,6 +217,6 @@ if (isMain) {
   const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
   const srv = createAppServer();
   srv.listen(port, () => {
-    console.log(`ClassSync MCP Web Hub listening on http://localhost:${port}`);
+    console.log(`ClassSync Hub (Classroom + NotebookLM) listening on http://localhost:${port}`);
   });
 }

@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "classsync-notebooklm-bridge",
+  "main": "gateway.js",
+  "compatibility_date": "2026-08-04",
+  "containers": [
+    {
+      "class_name": "NotebookLmBridgeContainer",
+      "image": "./Dockerfile",
+      "instance_type": "lite",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NOTEBOOKLM_CONTAINER",
+        "class_name": "NotebookLmBridgeContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["NotebookLmBridgeContainer"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
