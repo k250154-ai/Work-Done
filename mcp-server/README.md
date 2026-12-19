@@ -32,6 +32,19 @@ Minimal, high-performance web console and universal **MCP + OpenAPI** server for
 - `get_recent_announcements` — Aggregate newest-first announcements across courses or one class
 - `get_grades_summary` — Summarize returned/graded work, earned points, and percentages per course
 
+## NotebookLM MCP (Separate Server)
+
+NotebookLM runs as a second MCP server, independently of this Node/Vercel Classroom server. The
+`notebooklm-mcp/` folder uses the upstream `notebooklm-py` project and starts its authenticated
+Streamable HTTP server on `http://127.0.0.1:9420/mcp`. It is also included as a separate server in
+`openai-plugin/.mcp.json`; set `NOTEBOOKLM_MCP_TOKEN` in the MCP client's environment to the same
+token configured for the NotebookLM service.
+
+Follow [the NotebookLM MCP setup guide](../notebooklm-mcp/README.md) to create its local Google
+profile and start it. The default setup is local-only; for remote clients, use the upstream
+[remote deployment guide](https://github.com/teng-lin/notebooklm-py/tree/main/deploy) to add a
+secure tunnel. Classroom remains available at `/mcp` on this server.
+
 ## Quick Start (Local / Node Server)
 
 ```bash

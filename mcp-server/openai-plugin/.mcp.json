@@ -6,6 +6,13 @@
       "headers": {
         "Authorization": "Bearer ${CLASSSYNC_BOT_KEY}"
       }
+    },
+    "notebooklm": {
+      "type": "http",
+      "url": "http://127.0.0.1:9420/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NOTEBOOKLM_MCP_TOKEN}"
+      }
     }
   }
 }

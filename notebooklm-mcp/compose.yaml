@@ -1,0 +1,19 @@
+services:
+  notebooklm-mcp:
+    image: tenglin/notebooklm-mcp:0.8.7
+    restart: unless-stopped
+    user: "${NOTEBOOKLM_UID:-10001}:${NOTEBOOKLM_GID:-10001}"
+    env_file:
+      - .env
+    environment:
+      NOTEBOOKLM_MCP_TOKEN: ${NOTEBOOKLM_MCP_TOKEN:?Set NOTEBOOKLM_MCP_TOKEN in notebooklm-mcp/.env}
+      NOTEBOOKLM_MCP_ALLOW_EXTERNAL_BIND: "1"
+      NOTEBOOKLM_MCP_HOST: "0.0.0.0"
+      NOTEBOOKLM_MCP_PORT: "9420"
+      NOTEBOOKLM_HOME: /data
+      NOTEBOOKLM_PROFILE: server
+      HOME: /data/profiles/server
+    volumes:
+      - ./profile-data:/data:rw
+    ports:
+      - "127.0.0.1:${NOTEBOOKLM_MCP_HOST_PORT:-9420}:9420"
