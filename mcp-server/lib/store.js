@@ -123,6 +123,39 @@ class TelemetryAndAuthStore {
     return this.resolvedFilePath;
   }
 
+  _getUpstashConfig() {
+    const url = getEnv('UPSTASH_REDIS_REST_URL') || getEnv('KV_REST_API_URL');
+    const token = getEnv('UPSTASH_REDIS_REST_TOKEN') || getEnv('KV_REST_API_TOKEN');
+    if (!url && !token) return null;
+    if (!url || !token) {
+      throw new Error('Upstash persistence requires both KV_REST_API_URL and KV_REST_API_TOKEN.');
+    }
+    return { url: url.replace(/\/+$/, ''), token };
+  }
+
+  async _upstashCommand(command, { url, token }) {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(command),
+    });
+
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(`Upstash Redis returned an invalid response (HTTP ${response.status}).`);
+    }
+    if (!response.ok || body?.error) {
+      const detail = body?.error || `HTTP ${response.status}`;
+      throw new Error(`Upstash Redis ${command[0]} failed: ${detail}`);
+    }
+    return body?.result;
+  }
+
   async ensureLoaded() {
     const kv = getKvNamespace();
     if (kv) {
@@ -139,6 +172,27 @@ class TelemetryAndAuthStore {
         // keep current in-memory state
       }
       return;
+    }
+
+    const upstash = this._getUpstashConfig();
+    if (upstash) {
+      const raw = await this._upstashCommand(['GET', KV_STATE_KEY], upstash);
+      this.state = DEFAULT_STATE();
+      if (typeof raw === 'string' && raw.trim()) {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error('Upstash Redis contains invalid ClassSync state JSON.');
+        }
+        this._hydrate(parsed);
+      }
+      this.loaded = true;
+      return;
+    }
+
+    if (getEnv('VERCEL')) {
+      throw new Error('Persistent storage is not configured on Vercel. Connect an Upstash Redis database.');
     }
 
     if (this.loaded) return;
@@ -185,6 +239,13 @@ class TelemetryAndAuthStore {
       waitUntil(kv.put(KV_STATE_KEY, payload));
       return;
     }
+    if (this._getUpstashConfig()) {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer);
+        this.persistTimer = null;
+      }
+      return this.flushPersist();
+    }
     if (isCloudflareRuntime()) return;
 
     if (immediate) {
@@ -217,7 +278,15 @@ class TelemetryAndAuthStore {
       }
       return;
     }
+    const upstash = this._getUpstashConfig();
+    if (upstash) {
+      await this._upstashCommand(['SET', KV_STATE_KEY, payload], upstash);
+      return;
+    }
     if (isCloudflareRuntime()) return;
+    if (getEnv('VERCEL')) {
+      throw new Error('Persistent storage is not configured on Vercel. Connect an Upstash Redis database.');
+    }
     try {
       const file = this._getStoragePath();
       const tmp = `${file}.${process.pid}.tmp`;
@@ -312,7 +381,7 @@ class TelemetryAndAuthStore {
     bot.keyHash = sha256Hex(token);
     bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
     this.state.bots.unshift(bot);
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
     return { bot: this._sanitizeBot(bot), token };
   }
 
@@ -333,7 +402,7 @@ class TelemetryAndAuthStore {
     if (patch.scopes !== undefined) {
       bot.scopes = normalizeScopes(patch.scopes, DEFAULT_LEGACY_SCOPES);
     }
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
     return this._sanitizeBot(bot);
   }
 
@@ -345,7 +414,7 @@ class TelemetryAndAuthStore {
     const token = this._generateToken(bot);
     bot.keyHash = sha256Hex(token);
     bot.keyPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
     return { bot: this._sanitizeBot(bot), token };
   }
 
@@ -355,7 +424,7 @@ class TelemetryAndAuthStore {
     if (idx === -1) return false;
     this.state.bots.splice(idx, 1);
     this.rateWindows.delete(id);
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
     return true;
   }
 
@@ -514,14 +583,14 @@ class TelemetryAndAuthStore {
       bot.totalEstTokens += estTokens;
     }
 
-    this._schedulePersist();
+    await this._schedulePersist();
     return event;
   }
 
   async clearEvents() {
     await this.ensureLoaded();
     this.state.events = [];
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async getStats({
@@ -679,7 +748,7 @@ class TelemetryAndAuthStore {
       connectedAt: refreshToken ? Date.now() : (prev.connectedAt || null),
       scopes: Array.isArray(scopes) ? scopes : (prev.scopes || []),
     };
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async saveOAuthToken({ refreshToken, email = '', scopes = [] }) {
@@ -692,7 +761,7 @@ class TelemetryAndAuthStore {
       connectedAt: Date.now(),
       scopes: Array.isArray(scopes) ? scopes : [],
     };
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async clearOAuthToken() {
@@ -704,7 +773,7 @@ class TelemetryAndAuthStore {
       connectedAt: null,
       scopes: [],
     };
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async getEffectiveGoogleConfig() {
@@ -849,7 +918,7 @@ class TelemetryAndAuthStore {
       bridgeSecret: bridgeSecret !== undefined ? String(bridgeSecret || '').trim() : (prev.bridgeSecret || ''),
       authJson: nextAuthJson,
     };
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async updateNotebookLmHealth({ status, runtimeLabel, notebookCount, baseUrl, lastSyncedAt, lastRotatedAt } = {}) {
@@ -865,7 +934,7 @@ class TelemetryAndAuthStore {
       lastRotatedAt: typeof lastRotatedAt === 'number' ? lastRotatedAt : prev.lastRotatedAt || null,
       lastCheckedAt: Date.now(),
     };
-    this._schedulePersist();
+    await this._schedulePersist();
   }
 
   async getNotebookLmSyncTokenVersion() {
@@ -878,14 +947,14 @@ class TelemetryAndAuthStore {
     const prev = this.state.notebooklm || DEFAULT_STATE().notebooklm;
     const next = Number(prev.syncTokenVersion || 1) + 1;
     this.state.notebooklm = { ...prev, syncTokenVersion: next };
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
     return next;
   }
 
   async clearNotebookLmConfig() {
     await this.ensureLoaded();
     this.state.notebooklm = DEFAULT_STATE().notebooklm;
-    this._schedulePersist(true);
+    await this._schedulePersist(true);
   }
 
   async getEffectiveNotebookLmConfig() {

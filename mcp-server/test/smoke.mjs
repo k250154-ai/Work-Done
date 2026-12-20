@@ -1277,6 +1277,48 @@ try {
     globalThis.fetch = prevGlobalFetch;
   }
 
+  // Upstash state must survive store instances and wait for writes to finish.
+  const previousUpstashUrl = process.env.KV_REST_API_URL;
+  const previousUpstashToken = process.env.KV_REST_API_TOKEN;
+  const previousVercel = process.env.VERCEL;
+  const previousFetch = globalThis.fetch;
+  const upstashState = new Map();
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url) === 'https://redis.test') {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-token');
+      const [command, key, value] = JSON.parse(String(init.body));
+      if (command === 'GET') return json({ result: upstashState.get(key) ?? null });
+      if (command === 'SET') {
+        upstashState.set(key, value);
+        return json({ result: 'OK' });
+      }
+      throw new Error(`unexpected Redis command: ${command}`);
+    }
+    return previousFetch(url, init);
+  };
+  process.env.KV_REST_API_URL = 'https://redis.test';
+  process.env.KV_REST_API_TOKEN = 'test-token';
+  delete process.env.VERCEL;
+  try {
+    store.resetForTests();
+    const syncedAuth = JSON.stringify({
+      cookies: [{ name: 'SID', value: 'SHARED_SID', domain: '.google.com', path: '/' }],
+    });
+    await store.saveNotebookLmConfig({ mode: 'js', authJson: syncedAuth });
+    assert.ok(upstashState.get('state:v1:main'));
+    store.resetForTests();
+    assert.equal((await store.getEffectiveNotebookLmConfig()).authJson, syncedAuth);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousUpstashUrl === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = previousUpstashUrl;
+    if (previousUpstashToken === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = previousUpstashToken;
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    store.resetForTests();
+  }
+
   console.log('PASS');
 } finally {
   srv.closeAllConnections();

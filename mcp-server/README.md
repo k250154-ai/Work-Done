@@ -17,7 +17,7 @@ ChatGPT / Claude / Cursor / Browser
   │   ├── Scotty Resumable File Uploads (`/upload/_/`)
   │   └── Zero-Copy Streaming Audio Downloads (`.m4a`)
   ├── Google Classroom & Drive API (lazy PDF/DOCX/PPTX/XLSX parsers)
-  ├── L1 LRU SWR Cache (24 MB) + optional L2 Cloudflare KV (`CLASSSYNC_KV`)
+  ├── L1 LRU SWR Cache (24 MB) + persistent state (Cloudflare KV or Upstash Redis)
   └── OAuth 2.1 Server (PKCE + per-scope consent checkboxes)
 ```
 
@@ -53,6 +53,7 @@ Or paste a `Cookie:` header string containing `SID` / `__Secure-1PSID` from `not
    - `MCP_SECRET` — strong random secret for admin/master access
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (or connect via `/auth/google` in the UI)
    - `NOTEBOOKLM_AUTH_JSON` — contents of `storage_state.json`
+   - Connect an Upstash Redis database from the Vercel project’s **Storage** page. Vercel adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`; the server uses them to persist synced NotebookLM sessions across serverless instances.
 3. Deploy — `vercel.json` routes every path (`/`, `/mcp`, `/openapi.json`, `/oauth/*`, `/auth/*`, `/api/*`, streaming audio) through `api/index.js`.
 4. Add `https://<your-app>.vercel.app/auth/google/callback` to your Google Cloud Web OAuth client's **Authorized redirect URIs**.
 
